@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <functional>
 #include <map>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -2676,6 +2677,90 @@ TEST_F(OptimizerTest, PrimaryKeyLookupBeforeMergeAccumulatesOnce) {
     EXPECT_EQ(accumulates("UNWIND [0] AS i MATCH (a:person {ID: i}) MERGE (:person {ID: i + 100}) "
                           "RETURN count(*)"),
         1u);
+}
+
+TEST_F(OptimizerTest, InListIndexScanTest) {
+    ASSERT_STREQ(getEncodedPlan("MATCH (a:person) WHERE a.ID IN [0, 2] RETURN a.fName;").c_str(),
+        "IndexScan(a)");
+    ASSERT_STREQ(
+        getEncodedPlan("MATCH (a:person) WHERE a.ID IN [0, 2] OR a.age = 1 RETURN a.fName;")
+            .c_str(),
+        "Filter()S(a)");
+    ASSERT_STREQ(
+        getEncodedPlan("MATCH (a:person) WHERE a.fName IN ['Alice', 'Bob'] RETURN a.ID;").c_str(),
+        "Filter()S(a)");
+    ASSERT_TRUE(
+        conn->query("CREATE ART INDEX person_fname FOR (a:person) ON (a.fName);")->isSuccess());
+    ASSERT_STREQ(
+        getEncodedPlan("MATCH (a:person) WHERE a.fName IN ['Alice', 'Bob'] RETURN a.ID;").c_str(),
+        "IndexScan(a)");
+
+    auto prepared = conn->prepare("MATCH (a:person) WHERE a.ID IN $ids RETURN count(*);");
+    auto idsParam = [](std::vector<int64_t> ids) {
+        std::vector<std::unique_ptr<common::Value>> children;
+        for (auto id : ids) {
+            children.push_back(std::make_unique<common::Value>(id));
+        }
+        return common::Value(common::LogicalType::LIST(common::LogicalType::INT64()),
+            std::move(children));
+    };
+    auto result = conn->execute(prepared.get(),
+        std::make_pair(std::string("ids"), idsParam({0, 2, 3, 1000})));
+    ASSERT_TRUE(result->isSuccess()) << result->getErrorMessage();
+    ASSERT_EQ(result->getNext()->getValue(0)->getValue<int64_t>(), 3);
+    result = conn->execute(prepared.get(), std::make_pair(std::string("ids"), idsParam({5})));
+    ASSERT_TRUE(result->isSuccess()) << result->getErrorMessage();
+    ASSERT_EQ(result->getNext()->getValue(0)->getValue<int64_t>(), 1);
+
+    // The hash index compares DOUBLE keys by IEEE rules, as the filter does; an ART index doesn't.
+    ASSERT_TRUE(
+        conn->query("CREATE NODE TABLE hash_double(id DOUBLE, PRIMARY KEY(id));")->isSuccess());
+    ASSERT_STREQ(
+        getEncodedPlan("MATCH (d:hash_double) WHERE d.id IN [0.0, 2.5] RETURN d.id;").c_str(),
+        "IndexScan(d)");
+    ASSERT_TRUE(conn->query("CALL enable_default_hash_index=false;")->isSuccess());
+    ASSERT_TRUE(conn->query("CREATE NODE TABLE art_double(id DOUBLE, v DOUBLE, PRIMARY KEY(id));")
+                    ->isSuccess());
+    ASSERT_TRUE(
+        conn->query("CREATE ART INDEX art_double_pk FOR (d:art_double) ON (d.id);")->isSuccess());
+    ASSERT_TRUE(
+        conn->query("CREATE ART INDEX art_double_v FOR (d:art_double) ON (d.v);")->isSuccess());
+    ASSERT_STREQ(
+        getEncodedPlan("MATCH (d:art_double) WHERE d.id IN [0.0, 2.5] RETURN d.v;").c_str(),
+        "Filter()S(d)");
+    ASSERT_STREQ(
+        getEncodedPlan("MATCH (d:art_double) WHERE d.v IN [0.0, 2.5] RETURN d.id;").c_str(),
+        "Filter()S(d)");
+}
+
+TEST_F(OptimizerTest, InListIndexScanFollowsDroppedIndexes) {
+    ASSERT_TRUE(conn->query("CREATE NODE TABLE indexed_in(id INT64, u INT64, PRIMARY KEY(id));")
+                    ->isSuccess());
+    ASSERT_TRUE(
+        conn->query("UNWIND range(1, 10) AS i CREATE (:indexed_in {id: i, u: i});")->isSuccess());
+    ASSERT_TRUE(
+        conn->query("CREATE ART INDEX indexed_in_u FOR (n:indexed_in) ON (n.u);")->isSuccess());
+    const auto byKey = "MATCH (n:indexed_in) WHERE n.id IN [2, 3, 99] RETURN n.u;";
+    const auto byU = "MATCH (n:indexed_in) WHERE n.u IN [4, 5, 99] RETURN n.id;";
+    auto preparedByKey = conn->prepare(byKey);
+    auto preparedByU = conn->prepare(byU);
+    // Executes the statement and returns the plan it ran with.
+    auto execute = [&](main::PreparedStatement& prepared) {
+        auto result = conn->execute(&prepared);
+        EXPECT_TRUE(result->isSuccess()) << result->getErrorMessage();
+        EXPECT_EQ(result->getNumTuples(), 2u);
+        auto* cached =
+            conn->getClientContext()->getCachedPreparedStatementManager().getCachedStatement(
+                prepared.getName());
+        return planner::LogicalPlanUtil::encodeJoin(*cached->logicalPlan);
+    };
+    ASSERT_EQ(execute(*preparedByKey), "IndexScan(n)");
+    ASSERT_EQ(execute(*preparedByU), "IndexScan(n)");
+    // The cached plans name the dropped indexes; executing them again re-plans as scans.
+    ASSERT_TRUE(conn->query("DROP INDEX indexed_in.indexed_in_u;")->isSuccess());
+    ASSERT_TRUE(conn->query("DROP INDEX indexed_in._PK;")->isSuccess());
+    ASSERT_EQ(execute(*preparedByKey), "Filter()S(n)");
+    ASSERT_EQ(execute(*preparedByU), "Filter()S(n)");
 }
 
 } // namespace testing
