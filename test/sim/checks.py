@@ -30,6 +30,7 @@ gated(
     "txn_index_lookups",
     "pk_ranges",
     "lookup_join",
+    "row_lookup",
     "count_keys",
     "rollback_prepared",
     "csr_local_offset_count",
@@ -257,6 +258,23 @@ class Checks(Session):
             self.unoptimized = set()
             for conn in conns:
                 self.ok("CALL enable_plan_optimizer=true", conn=conn)
+
+    def check_row_lookups(self, view: Model, check, id: int) -> None:
+        """Persons looked up by keys of the input rows, one lookup per node of the pattern: pairs
+        of existing and missing ids, and a pair where both nodes are the same person."""
+        persons = view.persons
+        keys = [id, id + 1, -1, *sorted(persons)[:1], *sorted(persons)[-1:]]
+        pairs = [(a, b) for a in keys for b in keys]
+        check(
+            "UNWIND $rows AS r MATCH (a:Person {id: r.a}), (b:Person {id: r.b}) "
+            "RETURN a.id, a.age, b.id, b.name",
+            dict(rows=[dict(a=a, b=b) for a, b in pairs]),
+            [
+                (a, persons[a]["age"], b, persons[b]["name"])
+                for a, b in pairs
+                if a in persons and b in persons
+            ],
+        )
 
     def check_lookup_joins(self, view: Model, check, id: int) -> None:
         """Joins on a node ID whose other side is a bare scan of that node, the shape a lookup
@@ -727,6 +745,8 @@ class Checks(Session):
         self.check_index_paths(view, conn, x, id, degrees, alone)
         if "lookup_join" not in self.options.skipped:
             self.check_lookup_joins(view, check, id)
+        if "row_lookup" not in self.options.skipped:
+            self.check_row_lookups(view, check, id)
         if "count_keys" not in self.options.skipped:
             self.check_key_counts(view, check, conn, x, id, degrees)
         if self.has_csr():

@@ -27,6 +27,8 @@ FOCUS = {
     "heavy": {
         "wal_tear",
         "persons",
+        "batch_lookup",
+        "write_then_lookup",
         "knows",
         "bulk_copy",
         "bulk_rows",
@@ -49,6 +51,8 @@ FOCUS = {
     "extensions": {
         "wal_tear",
         "persons",
+        "batch_lookup",
+        "write_then_lookup",
         "bulk_copy",
         "bulk_rows",
         "transaction",

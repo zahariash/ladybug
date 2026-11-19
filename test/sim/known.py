@@ -17,6 +17,20 @@ class Known:
 
 KNOWN_BUGS = [
     Known(
+        "batch_lookup",
+        "#1349: a MATCH of several nodes, each keyed by an expression of the input row, scans "
+        "every node table and joins the scans before checking the keys: the buffer pool fills",
+    ),
+    Known(
+        "row_lookup",
+        "#1349: as batch_lookup, for the read check that looks up pairs of persons by row keys",
+    ),
+    Known(
+        "write_then_lookup",
+        "a primary-key lookup by a key of the input row runs in the pipeline of an earlier SET or "
+        "DELETE of its table, so rows miss the writes of later morsels (not filed)",
+    ),
+    Known(
         "partitions",
         "#1304: a crash after a CHECKPOINT taken while a read-only transaction is open leaves a "
         "database with a partitioned table unopenable: the partition shadow file is missing",

@@ -5,12 +5,15 @@ from __future__ import annotations
 
 import os
 import tempfile
+from collections import Counter
 
 import hypothesis.strategies as st
 from hypothesis.stateful import precondition, rule
 from engine import EngineError
-from session import DUPLICATE_KEY, Session, enabled
+from model import canonical
+from session import DUPLICATE_KEY, Session, diff, enabled
 from strategies import (
+    BULK_ID_START,
     VECTOR_CAPACITY,
     ck_src_ids,
     clusters,
@@ -25,6 +28,23 @@ from strategies import (
 )
 
 NO_PK_INDEX = "COPY into a non-empty primary-key node table without a hash index"
+
+# Knows edges for the rows of $rows, each endpoint looked up by a key of its row, as an import
+# links nodes; the forms the planner should turn into one primary-key lookup per node.
+LINK_FORMS = [
+    "UNWIND $rows AS r MATCH (a:Person {id: r.src}), (b:Person {id: r.dst}) "
+    "CREATE (a)-[:Knows {since: r.s}]->(b)",
+    "UNWIND $rows AS r WITH r MATCH (a:Person {id: r.src}) MATCH (b:Person {id: r.dst}) "
+    "CREATE (a)-[:Knows {since: r.s}]->(b)",
+    "UNWIND $rows AS r WITH r.src AS s, r.dst AS d, r.s AS t "
+    "MATCH (a:Person {id: s}), (b:Person {id: d}) CREATE (a)-[:Knows {since: t}]->(b)",
+    "UNWIND $rows AS r MATCH (a:Person), (b:Person) WHERE a.id = r.src AND b.id = r.dst "
+    "CREATE (a)-[:Knows {since: r.s}]->(b)",
+]
+# Rows of a batch statement: a few, or more than a vector (VECTOR_CAPACITY rows).
+batch_sizes = st.one_of(
+    st.integers(1, 100), st.integers(VECTOR_CAPACITY - 10, VECTOR_CAPACITY + 1000)
+)
 
 
 def csv_field(value) -> str:
@@ -96,6 +116,79 @@ class DataRules(Session):
         )
         if src in self.model.persons and dst in self.model.persons:
             self.model.knows[(src, dst, since)] += 1
+
+    @enabled("batch_lookup")
+    @rule(data=st.data(), form=st.sampled_from(LINK_FORMS))
+    def link_batch(self, data, form):
+        """Knows edges for a list of rows, between existing persons about half the time."""
+        endpoint = small_ids
+        if self.model.persons:
+            endpoint = st.one_of(st.sampled_from(sorted(self.model.persons)), small_ids)
+        rows = data.draw(
+            st.lists(
+                st.tuples(endpoint, endpoint, st.integers(-1000, 1000)), min_size=1, max_size=50
+            )
+        )
+        self.ok(form, dict(rows=[dict(src=s, dst=d, s=t) for s, d, t in rows]))
+        for src, dst, since in rows:
+            if src in self.model.persons and dst in self.model.persons:
+                self.model.knows[(src, dst, since)] += 1
+
+    @enabled("batch_lookup")
+    @precondition(lambda self: len(self.model.persons) < 3 * VECTOR_CAPACITY)
+    @rule(size=batch_sizes, since=st.integers(-1000, 1000))
+    def create_and_link_batch(self, size, since):
+        """Creates persons, then links every step-th to the person at the mirrored position of
+        the batch, which a later row created: every row sees every person the statement
+        created."""
+        ids = self.model.take_bulk_ids(size)
+        lo, hi, step = ids.start, ids.stop - 1, max(1, size // 200)
+        self.ok(
+            "UNWIND range($lo, $hi) AS i CREATE (:Person {id: i, age: i % 1000}) "
+            "WITH i, $lo + $hi - i AS k WHERE (i - $lo) % $step = 0 "
+            "MATCH (a:Person {id: i}), (b:Person {id: k}) "
+            "CREATE (a)-[:Knows {since: $s}]->(b)",
+            dict(lo=lo, hi=hi, step=step, s=since),
+        )
+        self.model.add_persons({id: self.model.new_person(age=id % 1000) for id in ids})
+        for id in ids[::step]:
+            self.model.knows[(id, lo + hi - id, since)] += 1
+
+    @enabled("write_then_lookup")
+    @precondition(lambda self: self.model.persons)
+    @rule(data=st.data(), size=batch_sizes, delta=st.integers(1, 999), delete=st.booleans())
+    def write_then_read_batch(self, data, size, delta, delete):
+        """Updates or deletes the persons of an id range, then reads persons by a key of each
+        row: every row sees every write of the statement, also those of later rows. The range
+        starts at a bulk person when there are some, so that it holds many persons; a nonzero delta
+        makes every update visible."""
+        bulk = [i for i in sorted(self.model.persons) if i >= BULK_ID_START]
+        lo = data.draw(st.sampled_from(bulk or sorted(self.model.persons)))
+        shift = data.draw(st.integers(-size, size))
+        persons = self.model.persons
+        ids = [i for i in range(lo, lo + size) if i in persons]
+        kind = "delete" if delete else "update"
+        if not all(self.snapshot_write_safe(kind, i) for i in ids):
+            return
+        write = "DETACH DELETE p" if delete else "SET p.age = i % 1000 + $d"
+        actual = self.rows(
+            f"UNWIND range($lo, $hi) AS i MATCH (p:Person {{id: i}}) {write} "
+            "WITH i, i + $shift AS k MATCH (q:Person {id: k}) RETURN i, q.id, q.age",
+            dict(lo=lo, hi=lo + size - 1, shift=shift, **({} if delete else dict(d=delta))),
+        )
+        for i in ids:
+            if delete:
+                self.model.forget(i)
+            else:
+                self.model.update(i, "age", i % 1000 + delta)
+        expected = [
+            canonical((i, i + shift, persons[i + shift]["age"]))
+            for i in ids
+            if i + shift in persons
+        ]
+        assert Counter(actual) == Counter(expected), (
+            f"rows reading the statement's writes: {diff(Counter(actual), Counter(expected))}"
+        )
 
     @enabled("persons")
     @rule(src=small_ids, dst=small_ids)
