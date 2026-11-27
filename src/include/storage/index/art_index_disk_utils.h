@@ -44,6 +44,10 @@ uint64_t readArtVarUint(READER& reader) {
     while (true) {
         uint8_t byte = 0;
         reader.read(&byte, 1);
+        // The tenth byte holds only bit 63.
+        if (shift > 63 || (shift == 63 && (byte & 0x7F) > 1)) {
+            throw common::RuntimeException("Cannot read an oversized number from ART storage.");
+        }
         result |= static_cast<uint64_t>(byte & 0x7F) << shift;
         if ((byte & 0x80) == 0) {
             return result;
@@ -134,8 +138,9 @@ public:
         }
     }
 
+    // offset never passes size, so size - offset doesn't wrap.
     void read(uint8_t* data, uint64_t numBytes) {
-        if (offset + numBytes > size) {
+        if (numBytes > size - offset) {
             throw common::RuntimeException("Cannot read past the end of disk-backed ART storage.");
         }
         auto remaining = numBytes;
@@ -152,13 +157,14 @@ public:
     }
 
     void skip(uint64_t numBytes) {
-        if (offset + numBytes > size) {
+        if (numBytes > size - offset) {
             throw common::RuntimeException("Cannot skip past the end of disk-backed ART storage.");
         }
         offset += numBytes;
     }
 
     uint64_t getOffset() const { return offset; }
+    uint64_t getNumRemainingBytes() const { return size - offset; }
 
     void setOffset(uint64_t offset_) {
         if (offset_ > size) {
@@ -193,8 +199,9 @@ class ArtMemoryReader {
 public:
     explicit ArtMemoryReader(std::span<const uint8_t> bytes) : bytes{bytes} {}
 
+    // offset never passes bytes.size(), so bytes.size() - offset doesn't wrap.
     void read(uint8_t* data, uint64_t numBytes) {
-        if (offset + numBytes > bytes.size()) {
+        if (numBytes > bytes.size() - offset) {
             throw common::RuntimeException("Cannot read past the end of in-memory ART storage.");
         }
         std::memcpy(data, bytes.data() + offset, numBytes);
@@ -202,11 +209,13 @@ public:
     }
 
     void skip(uint64_t numBytes) {
-        if (offset + numBytes > bytes.size()) {
+        if (numBytes > bytes.size() - offset) {
             throw common::RuntimeException("Cannot skip past the end of in-memory ART storage.");
         }
         offset += numBytes;
     }
+
+    uint64_t getNumRemainingBytes() const { return bytes.size() - offset; }
 
 private:
     std::span<const uint8_t> bytes;
@@ -219,17 +228,28 @@ struct ArtDiskNodeHeader {
     uint64_t numChildren = 0;
 };
 
+// Reads a prefix size or an offset count, rejecting one larger than the bytes left before anything
+// is allocated for it; each offset takes at least one byte.
+template<class READER>
+uint64_t readArtNodeSize(READER& reader) {
+    const auto size = readArtVarUint(reader);
+    if (size > reader.getNumRemainingBytes()) {
+        throw common::RuntimeException("Cannot read past the end of ART storage.");
+    }
+    return size;
+}
+
 template<class READER>
 ArtDiskNodeHeader readArtDiskNodeHeader(READER& reader) {
     ArtDiskNodeHeader header;
-    const auto prefixSize = readArtVarUint(reader);
+    const auto prefixSize = readArtNodeSize(reader);
     header.prefix.resize(prefixSize);
     if (prefixSize > 0) {
         reader.read(header.prefix.data(), prefixSize);
     }
-    const auto numOffsets = readArtVarUint(reader);
+    const auto numOffsets = readArtNodeSize(reader);
     header.offsets.reserve(numOffsets);
-    for (auto i = 0u; i < numOffsets; ++i) {
+    for (uint64_t i = 0; i < numOffsets; ++i) {
         header.offsets.push_back(readArtVarUint(reader));
     }
     header.numChildren = readArtVarUint(reader);
@@ -241,11 +261,11 @@ void skipArtDiskTree(READER& reader) {
     const auto prefixSize = readArtVarUint(reader);
     reader.skip(prefixSize);
     const auto numOffsets = readArtVarUint(reader);
-    for (auto i = 0u; i < numOffsets; ++i) {
+    for (uint64_t i = 0; i < numOffsets; ++i) {
         readArtVarUint(reader);
     }
     const auto numChildren = readArtVarUint(reader);
-    for (auto i = 0u; i < numChildren; ++i) {
+    for (uint64_t i = 0; i < numChildren; ++i) {
         uint8_t byte = 0;
         reader.read(&byte, 1);
         uint64_t childSize = 0;

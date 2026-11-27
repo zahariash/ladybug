@@ -232,24 +232,24 @@ void ArtPrimaryKeyIndex::materializeDiskTree() {
 template<class READER>
 void ArtPrimaryKeyIndex::loadTree(READER& reader, Node& node) {
     resetNodePayload(node);
-    const auto prefixSize = readArtVarUint(reader);
+    const auto prefixSize = readArtNodeSize(reader);
     node.prefix.resize(prefixSize);
     if (prefixSize > 0) {
         reader.read(node.prefix.data(), prefixSize);
     }
-    const auto numOffsets = readArtVarUint(reader);
+    const auto numOffsets = readArtNodeSize(reader);
     if (numOffsets > 0) {
         node.offset = readArtVarUint(reader);
     }
     if (numOffsets > 1) {
         node.overflowOffsets = std::make_unique<std::vector<offset_t>>();
         node.overflowOffsets->reserve(numOffsets - 1);
-        for (auto i = 1u; i < numOffsets; ++i) {
+        for (uint64_t i = 1; i < numOffsets; ++i) {
             node.overflowOffsets->push_back(readArtVarUint(reader));
         }
     }
     const auto numChildren = readArtVarUint(reader);
-    for (auto i = 0u; i < numChildren; ++i) {
+    for (uint64_t i = 0; i < numChildren; ++i) {
         uint8_t byte = 0;
         reader.read(&byte, 1);
         uint64_t childSize = 0;

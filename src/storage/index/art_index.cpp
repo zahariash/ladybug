@@ -1030,7 +1030,7 @@ static void collectDiskRange(READER& reader, std::vector<uint8_t>& key, const Ar
             }
         }
     }
-    for (auto i = 0u; i < header.numChildren; ++i) {
+    for (uint64_t i = 0; i < header.numChildren; ++i) {
         uint8_t byte = 0;
         reader.read(&byte, 1);
         uint64_t childSize = 0;

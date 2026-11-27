@@ -1,6 +1,7 @@
 #include <limits>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "common/exception/runtime.h"
 #include "common/serializer/buffer_reader.h"
@@ -8,6 +9,7 @@
 #include "common/serializer/serializer.h"
 #include "gtest/gtest.h"
 #include "storage/index/art_index.h"
+#include "storage/index/art_index_disk_utils.h"
 
 using namespace lbug::common;
 using namespace lbug::storage;
@@ -104,4 +106,54 @@ TEST(ArtIndexStorageInfoTest, RejectsTrailingBytes) {
     ser.write<offset_t>(0);
     ser.write<uint8_t>(0);
     EXPECT_THROW(deserializeStorageInfo(*writer), RuntimeException);
+}
+
+// Varint encodings of 2^62, far more bytes than any tree holds.
+static const std::vector<uint8_t> HUGE_SIZE{0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x40};
+
+// Nodes whose prefix size or offset count is HUGE_SIZE; the second also stores its first offset.
+static std::vector<std::vector<uint8_t>> getNodesWithHugeSizes() {
+    std::vector<uint8_t> hugeNumOffsets{0x00};
+    hugeNumOffsets.insert(hugeNumOffsets.end(), HUGE_SIZE.begin(), HUGE_SIZE.end());
+    hugeNumOffsets.push_back(0x00);
+    return {HUGE_SIZE, hugeNumOffsets};
+}
+
+TEST(ArtIndexStorageInfoTest, NodeHeaderRejectsSizesPastTheEnd) {
+    for (const auto& bytes : getNodesWithHugeSizes()) {
+        ArtMemoryReader reader{bytes};
+        EXPECT_THROW(readArtDiskNodeHeader(reader), RuntimeException);
+    }
+}
+
+TEST(ArtIndexStorageInfoTest, LoadingATreeRejectsSizesPastTheEnd) {
+    for (auto bytes : getNodesWithHugeSizes()) {
+        IndexInfo info{"pk", ArtPrimaryKeyIndex::getIndexType().typeName, 0, {0},
+            {PhysicalTypeID::INT64}, true /* isPrimary */, true /* isBuiltin */};
+        EXPECT_THROW(ArtPrimaryKeyIndex::loadFromWAL(nullptr, nullptr, std::move(info), bytes),
+            RuntimeException);
+    }
+}
+
+TEST(ArtIndexStorageInfoTest, ReaderRejectsOversizedNumbers) {
+    // An eleventh byte, or a tenth byte with more than bit 63, doesn't fit; 2^63 does.
+    std::vector<uint8_t> elevenBytes(10, 0x80);
+    elevenBytes.push_back(0x01);
+    ArtMemoryReader elevenByteReader{elevenBytes};
+    EXPECT_THROW(readArtVarUint(elevenByteReader), RuntimeException);
+    std::vector<uint8_t> tenBytes(9, 0x80);
+    tenBytes.push_back(0x02);
+    ArtMemoryReader tenByteReader{tenBytes};
+    EXPECT_THROW(readArtVarUint(tenByteReader), RuntimeException);
+    tenBytes.back() = 0x01;
+    ArtMemoryReader largestBitReader{tenBytes};
+    EXPECT_EQ(readArtVarUint(largestBitReader), uint64_t{1} << 63);
+}
+
+TEST(ArtIndexStorageInfoTest, ReaderRejectsSkipsPastTheEnd) {
+    const std::vector<uint8_t> bytes{1, 2, 3};
+    ArtMemoryReader reader{bytes};
+    uint8_t byte = 0;
+    reader.read(&byte, 1);
+    EXPECT_THROW(reader.skip(std::numeric_limits<uint64_t>::max()), RuntimeException);
 }
