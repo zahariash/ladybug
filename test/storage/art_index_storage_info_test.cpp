@@ -108,15 +108,11 @@ TEST(ArtIndexStorageInfoTest, RejectsTrailingBytes) {
     EXPECT_THROW(deserializeStorageInfo(*writer), RuntimeException);
 }
 
-// Varint encodings of 2^62, far more bytes than any tree holds.
-static const std::vector<uint8_t> HUGE_SIZE{0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x40};
-
-// Nodes whose prefix size or offset count is HUGE_SIZE; the second also stores its first offset.
+// Nodes whose prefix size or offset count is the varint of 2^62, far more bytes than any tree
+// holds; the second has an empty prefix and also stores its first offset.
 static std::vector<std::vector<uint8_t>> getNodesWithHugeSizes() {
-    std::vector<uint8_t> hugeNumOffsets{0x00};
-    hugeNumOffsets.insert(hugeNumOffsets.end(), HUGE_SIZE.begin(), HUGE_SIZE.end());
-    hugeNumOffsets.push_back(0x00);
-    return {HUGE_SIZE, hugeNumOffsets};
+    return {{0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x40},
+        {0x00, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x40, 0x00}};
 }
 
 TEST(ArtIndexStorageInfoTest, NodeHeaderRejectsSizesPastTheEnd) {
@@ -137,16 +133,17 @@ TEST(ArtIndexStorageInfoTest, LoadingATreeRejectsSizesPastTheEnd) {
 
 TEST(ArtIndexStorageInfoTest, ReaderRejectsOversizedNumbers) {
     // An eleventh byte, or a tenth byte with more than bit 63, doesn't fit; 2^63 does.
-    std::vector<uint8_t> elevenBytes(10, 0x80);
-    elevenBytes.push_back(0x01);
+    const std::vector<uint8_t> elevenBytes{0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80,
+        0x80, 0x01};
     ArtMemoryReader elevenByteReader{elevenBytes};
     EXPECT_THROW(readArtVarUint(elevenByteReader), RuntimeException);
-    std::vector<uint8_t> tenBytes(9, 0x80);
-    tenBytes.push_back(0x02);
-    ArtMemoryReader tenByteReader{tenBytes};
-    EXPECT_THROW(readArtVarUint(tenByteReader), RuntimeException);
-    tenBytes.back() = 0x01;
-    ArtMemoryReader largestBitReader{tenBytes};
+    const std::vector<uint8_t> wideTenthByte{0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80,
+        0x02};
+    ArtMemoryReader wideTenthByteReader{wideTenthByte};
+    EXPECT_THROW(readArtVarUint(wideTenthByteReader), RuntimeException);
+    const std::vector<uint8_t> largestBit{0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80,
+        0x01};
+    ArtMemoryReader largestBitReader{largestBit};
     EXPECT_EQ(readArtVarUint(largestBitReader), uint64_t{1} << 63);
 }
 
