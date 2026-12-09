@@ -105,6 +105,7 @@ overlap_round = st.one_of(
     )
 )
 gated(
+    "noop_set",
     "snapshot_checkpoint",
     "snapshot_rel_count",
     "snapshot_prepared",
@@ -185,6 +186,14 @@ class SessionRules(Session):
             clash = DUPLICATE_KEY if clash == GATED_INSERT else None
         # A first insert into a changed table conflicts before it finds the key in the index.
         return query, params, (clash or error) if kind == "duplicate" else (error or clash)
+
+    def changes_nothing(self, view: Model, kind: str, a, b) -> bool:
+        """Whether a SET leaves the age `view` holds as it is. The engine then writes nothing: the
+        row is not claimed, so a later update by another transaction does not conflict, and the
+        commit changes nothing. Builds that count it as a write run with --sim-skip noop_set."""
+        if kind != "set_age" or "noop_set" in self.options.skipped:
+            return False
+        return a in view.persons and view.persons[a]["age"] == b
 
     def note_commit(self, writes: Writes) -> None:
         """A commit: the open write transactions overlap it, and it waits for them if the
@@ -268,9 +277,10 @@ class SessionRules(Session):
         query, params, error = step
         if error is None:
             self.ok(query, params, conn)
-            txn.updated |= kind == "set_age" and a in self.model.persons
-            record(txn.writes, kind, a, b, txn.view)
-            txn.ops.append((kind, a, b, seen_by(txn.view, kind, a, b)))
+            if not self.changes_nothing(txn.view, kind, a, b):
+                txn.updated |= kind == "set_age" and a in self.model.persons
+                record(txn.writes, kind, a, b, txn.view)
+                txn.ops.append((kind, a, b, seen_by(txn.view, kind, a, b)))
             apply(txn.view, kind, a, b)
             return
         self.fails(query, params, error, conn)
@@ -310,7 +320,8 @@ class SessionRules(Session):
             self.fails(query, params, error, conn)
             return
         self.ok(query, params, conn)
-        record(own, kind, a, b, self.model)
+        if not self.changes_nothing(self.model, kind, a, b):
+            record(own, kind, a, b, self.model)
         replay(self.model, kind, a, b, seen_by(self.model, kind, a, b))
         self.note_commit(own)
 
