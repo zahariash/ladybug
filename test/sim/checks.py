@@ -438,9 +438,12 @@ class Checks(Session):
                 [(len(reach),)],
             )
         if self.has_partitions():
+            # A key is unique within its partition only.
             ids = {i for i, _ in view.partitioned}
             check(
-                "MATCH (n:L) RETURN count(n.id), count(DISTINCT n.id)", {}, [(len(ids), len(ids))]
+                "MATCH (n:L) RETURN count(n.id), count(DISTINCT n.id)",
+                {},
+                [(len(view.partitioned), len(ids))],
             )
         for i, values in view.tables.items():
             check(
