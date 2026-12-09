@@ -655,15 +655,25 @@ class Session:
         )
         op["errors"] = errors
         assert not errors, errors
+        # A checkpoint during the race lets a read-only transaction's later queries see newer
+        # commits (snapshot_rel_scan): each query is then checked on its own.
+        checkpoints = self.config["checkpoint_threshold"] != -1 or any(
+            query.startswith(("COPY", "CHECKPOINT")) for query, _ in writes
+        )
+        torn = "snapshot_rel_scan" in self.options.skipped and checkpoints
+        parts = [slice(q, q + 1) for q in range(len(queries))] if torn else [slice(None)]
         for reader in observations:
-            position = 0
-            for seen in reader:
-                matches = [i for i in range(position, len(states)) if states[i] == seen]
-                assert matches, (
-                    f"a reader saw {seen}, which is not a committed state at or after "
-                    f"step {position}: {states}"
-                )
-                position = matches[0]
+            for part in parts:
+                position = 0
+                for seen in reader:
+                    matches = [
+                        i for i in range(position, len(states)) if states[i][part] == seen[part]
+                    ]
+                    assert matches, (
+                        f"a reader saw {seen}, which is not a committed state at or after "
+                        f"step {position}: {states}"
+                    )
+                    position = matches[0]
             assert reader[-1] == states[-1], (reader[-1], states[-1])
 
     def person_rows(self, model: Model | None = None, conn: int = 0) -> Counter:

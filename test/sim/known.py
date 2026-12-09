@@ -79,7 +79,7 @@ KNOWN_BUGS = [
     Known(
         "snapshot_rel_scan",
         "a later query of a read-only transaction sees relationships committed after it began, "
-        "around an automatic checkpoint (not filed)",
+        "when a checkpoint runs during the transaction (not filed)",
     ),
     Known(
         "concurrent_insert",
