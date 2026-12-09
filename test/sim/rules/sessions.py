@@ -26,6 +26,7 @@ from strategies import clusters, near_boundaries, small_ids
 from writesets import (
     GATED_HIDDEN,
     GATED_INSERT,
+    GATED_OWN_DELETE,
     GATES,
     PERSON,
     Others,
@@ -176,6 +177,8 @@ class SessionRules(Session):
             return None
         query, params, error = step
         clash = conflict(kind, a, b, view, own, others)
+        if clash == GATED_OWN_DELETE and not self.multi_writes:
+            clash = None  # no other connection commits beside a single writer
         if clash:
             RULE_RUNS[f"clash: {clash}"] += 1
         if clash in GATES:

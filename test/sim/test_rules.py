@@ -29,6 +29,7 @@ from writesets import (
     GATED_EDGE,
     GATED_HIDDEN,
     GATED_INSERT,
+    GATED_OWN_DELETE,
     GATED_REINSERT,
     PERSON,
     WW_CATALOG,
@@ -457,6 +458,14 @@ def test_inserting_a_key_the_transaction_inserted_and_deleted_is_gated() -> None
     apply(view, "delete", 5, None)
     assert conflict("insert", 5, 1, view, own, Others()) == GATED_REINSERT
     assert conflict("insert", 6, 1, view, own, Others()) is None
+
+
+def test_deleting_a_key_the_transaction_inserted_is_gated() -> None:
+    view, own = small_model(), Writes()
+    record(own, "insert", 5, 1, view)
+    apply(view, "insert", 5, 1)
+    assert conflict("delete", 5, None, view, own, Others()) == GATED_OWN_DELETE
+    assert conflict("delete", 1, None, view, own, Others()) is None
 
 
 def test_a_key_committed_since_the_snapshot_is_gated_once_the_transaction_has_new_rows() -> None:

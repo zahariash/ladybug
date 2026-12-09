@@ -112,6 +112,12 @@ KNOWN_BUGS = [
         "with a duplicated primary key (not filed)",
     ),
     Known(
+        "delete_own_insert",
+        "a transaction that inserts a key and deletes it, with another connection committing an "
+        "insert beside it: after a crash the deleted row is back and the other connection's "
+        "committed row is lost (not filed)",
+    ),
+    Known(
         "hidden_key_lookup",
         "in a transaction with new rows, a key inserted since its snapshot resolves to its own "
         "new row: a read returns that row, and a SET, DELETE or new edge changes it; also a key "

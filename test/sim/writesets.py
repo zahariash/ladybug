@@ -17,7 +17,9 @@ with one made to it.
 Two more overlaps should conflict but do not, so they are gated (see known.py): the same new primary
 key committed twice, and a relationship added to a node another transaction deleted. Inserting a key
 a transaction already inserted and deleted is gated too: beside another commit, recovery fails. So
-is using a key inserted since the snapshot once the transaction has new rows: it finds its own row.
+is deleting a key the transaction inserted (after a crash the row is back and a row committed beside
+it is lost), and using a key inserted since the snapshot once the transaction has new rows: it finds
+its own row.
 """
 
 from __future__ import annotations
@@ -37,7 +39,8 @@ GATED_INSERT = "concurrent_insert"
 GATED_EDGE = "concurrent_detach"
 GATED_REINSERT = "reinsert_beside_commit"
 GATED_HIDDEN = "hidden_key_lookup"
-GATES = (GATED_INSERT, GATED_EDGE, GATED_REINSERT, GATED_HIDDEN)
+GATED_OWN_DELETE = "delete_own_insert"
+GATES = (GATED_INSERT, GATED_EDGE, GATED_REINSERT, GATED_HIDDEN, GATED_OWN_DELETE)
 
 
 @dataclass
@@ -115,6 +118,8 @@ def conflict(kind: str, a, b, view, own: Writes, others: Others) -> str | None:
     if kind == "delete":
         if a not in view.persons:
             return OK
+        if a in own.inserted:
+            return GATED_OWN_DELETE
         edges = knows_edges(view, a)
         if any(a in w.deleted or edges & w.edges_deleted for w in every):
             return WW_DELETE
