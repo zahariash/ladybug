@@ -25,6 +25,10 @@ DEFAULT_TRACES = os.path.abspath(os.path.join(".hypothesis", "traces"))
 FOCUS = {
     # C, CK and CK2 past their size boundaries, with sessions, checkpoints, crashes and races.
     "heavy": {
+        "unique_writers",
+        "set_limit",
+        "noop_update",
+        "unique",
         "wal_tear",
         "persons",
         "batch_lookup",
@@ -49,6 +53,12 @@ FOCUS = {
         "repeated_aggregate",
     },
     "extensions": {
+        "unique_writers",
+        "set_limit",
+        "noop_update",
+        "unique",
+        "rel_set",
+        "hub_weights",
         "wal_tear",
         "persons",
         "batch_lookup",
@@ -72,6 +82,9 @@ FOCUS = {
     },
     # Writes racing readers, over persons, Knows and CK, with checkpoints, reopens and crashes.
     "races": {
+        "unique_writers",
+        "unique",
+        "hub_weights",
         "wal_tear",
         "atomic_statement",
         "bulk_copy",
@@ -119,6 +132,11 @@ FOCUS = {
     },
     # Overlapping write transactions, and concurrent commits against readers and crashes.
     "writers": {
+        "unique",
+        "hub_weights",
+        "rel_set",
+        "set_limit",
+        "noop_update",
         "wal_tear",
         "atomic_statement",
         "big_appends",

@@ -310,6 +310,9 @@ class Model:
     generation: Counter = field(default_factory=Counter)
     # A rollback rewound a SERIAL over ids an overlapping transaction took (serial_rollback).
     serial_rewound: bool = False
+    # U's rows, id -> (k, s); k is UNIQUE, and s too while the constraint u_s exists.
+    uniq: dict = field(default_factory=dict)
+    uniq_s: bool = False
 
     def drop_column(self, column: str) -> None:
         self.middle_dropped |= column != list(self.columns)[-1]
@@ -399,6 +402,7 @@ class Model:
             wrote=False,
             created_macro=False,
             generation=Counter(self.generation),
+            uniq=dict(self.uniq),
             graph=None if self.graph is None else dict(self.graph),
             blobs=dict(self.blobs),
             indexed=set(self.indexed),
@@ -419,6 +423,23 @@ class Model:
             del self.ck[key]
         for key in [k for k in self.ck2 if id in k[:2]]:
             del self.ck2[key]
+
+    def set_ck2_w(self, src: int, dst: int, w) -> None:
+        """SET k.w on every CK2 edge from src to dst."""
+        count = sum(n for (s, d, _), n in self.ck2.items() if (s, d) == (src, dst))
+        for key in [k for k in self.ck2 if k[:2] == (src, dst)]:
+            del self.ck2[key]
+        if count:
+            self.ck2[(src, dst, w)] += count
+
+    def unique_clash(self, id: int, k, s) -> str | None:
+        """The constraint a row (k, s) under `id` would violate, given the other rows."""
+        others = [row for other, row in self.uniq.items() if other != id]
+        if k is not None and any(k == row[0] for row in others):
+            return "u_k"
+        if self.uniq_s and s is not None and any(s == row[1] for row in others):
+            return "u_s"
+        return None
 
     def ck2_pairs(self) -> Counter:
         """CK2's edges as (src, dst) -> count, whatever their w."""

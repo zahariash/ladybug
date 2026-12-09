@@ -4,6 +4,8 @@ DDL; and CS, whose string keys live past the inline bytes of a string."""
 
 from __future__ import annotations
 
+from collections import Counter
+
 import hypothesis.strategies as st
 from hypothesis.stateful import precondition, rule
 from model import cs_key
@@ -18,6 +20,7 @@ from strategies import (
     c_values,
     cs_ids,
     csr_ids,
+    csr_src_ids,
     extra_columns,
 )
 
@@ -130,6 +133,83 @@ class BigRules(Session):
         self.model.checkpointed()
         self.check_csr_degree(src)
         self.check_csr_degree(src + 1)
+
+    @enabled("rel_set")
+    @precondition(lambda self: self.has_csr())
+    @rule(data=st.data(), w=st.integers(-3, 3))
+    def update_ck2(self, data, w):
+        """SET on the CK2 edges between two nodes, an existing pair about half the time; every
+        other edge keeps its nodes and its w."""
+        pair = st.tuples(csr_src_ids, csr_ids)
+        if self.model.ck2:
+            pair = st.one_of(st.sampled_from(sorted(self.model.ck2_pairs())), pair)
+        src, dst = data.draw(pair)
+        self.ok("MATCH (a:C {id: $a})-[k:CK2]->(b:C {id: $b}) SET k.w = $w", dict(a=src, b=dst, w=w))
+        self.model.set_ck2_w(src, dst, w)
+        self.check_csr_degree(src, "CK2")
+
+    @enabled("hub_weights")
+    @precondition(lambda self: self.has_csr() and self.checkpoint_keeps_snapshots())
+    @rule(
+        degree=st.sampled_from(HUB_DEGREES),
+        modulus=st.integers(2, 7),
+        w=st.integers(-3, 3),
+        end=st.sampled_from(["commit", "commit", "rollback", "crash"]),
+        checkpoint=st.booleans(),
+    )
+    def hub_weights(self, degree, modulus, w, end, checkpoint):
+        """A hub with CK2 edges to `degree` leaves, by one COPY, then a transaction over its
+        list: every w raised, some set, some edges deleted, and new edges added, set and
+        deleted. The transaction sees its writes; a ROLLBACK or a crash leaves none."""
+        hub = HUBS[0]
+        if not self.model.big.exists(hub):
+            return
+        leaves = range(LEAF_START, LEAF_START + degree)
+        if not any(src == hub and dst >= LEAF_START for src, dst, _ in self.model.ck2):
+            rows = f"UNWIND range({leaves[0]}, {leaves[-1]}) AS i RETURN {hub}, i, i % 3"
+            self.ok(f"COPY CK2 FROM ({rows})")
+            self.model.ck2.update((hub, leaf, leaf % 3) for leaf in leaves)
+        pending = self.model.fork()
+        edges = f"MATCH (a:C {{id: {hub}}})-[k:CK2]->(b:C)"
+        new = [LEAF_START + degree + i for i in range(3)]
+
+        def rewrite(change) -> None:
+            """Applies `change`, (dst, w) -> the new w or None for a deleted edge, to the hub's."""
+            ck2 = Counter()
+            for (src, dst, old), n in pending.ck2.items():
+                value = change(dst, old) if src == hub else old
+                if src != hub or value is not None:
+                    ck2[(src, dst, value)] += n
+            pending.ck2 = ck2
+
+        self.ok("BEGIN TRANSACTION")
+        self.ok(f"{edges} SET k.w = k.w + 1")
+        rewrite(lambda dst, old: old + 1)
+        self.ok(f"{edges} WHERE b.id % {modulus} = 0 SET k.w = {w}")
+        rewrite(lambda dst, old: w if dst % modulus == 0 else old)
+        self.ok(f"{edges} WHERE b.id % {modulus} = 1 DELETE k")
+        rewrite(lambda dst, old: None if dst % modulus == 1 else old)
+        for leaf in new:
+            self.ok(f"MATCH (a:C {{id: {hub}}}), (b:C {{id: {leaf}}}) CREATE (a)-[:CK2 {{w: 9}}]->(b)")
+            pending.ck2[(hub, leaf, 9)] += 1
+        self.ok(f"{edges} WHERE b.id >= {new[0]} SET k.w = k.w + 1")
+        rewrite(lambda dst, old: old + 1 if dst >= new[0] else old)
+        self.ok(f"{edges} WHERE b.id = {new[1]} DELETE k")
+        rewrite(lambda dst, old: None if dst == new[1] else old)
+        expected = [(dst, value) for (src, dst, value), n in pending.ck2.items() if src == hub
+                    for _ in range(n)]
+        self.check(f"{edges} RETURN b.id, k.w", {}, expected, alone=True)
+        if end == "commit":
+            self.ok("COMMIT")
+            self.model = pending
+        elif end == "rollback":
+            self.ok("ROLLBACK")
+        else:
+            self.crash_engine()
+        if checkpoint:
+            self.ok("CHECKPOINT")
+            self.model.checkpointed()
+        self.check_csr_degree(hub, "CK2")
 
     @enabled("big_ddl")
     @precondition(lambda self: self.has_csr())

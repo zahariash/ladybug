@@ -283,6 +283,10 @@ class Session:
         limits = {"limit_files", "limit_db_size"}
         return "storage_limit" not in skipped and not limits <= skipped
 
+    def has_unique(self) -> bool:
+        """Whether U, the table with UNIQUE constraints, exists: only while its rules run."""
+        return not {"unique", "unique_writers"} <= self.options.skipped
+
     def has_string_keys(self) -> bool:
         """Whether CS exists: only while its rules run."""
         return self.has_csr() and "string_keys" not in self.options.skipped

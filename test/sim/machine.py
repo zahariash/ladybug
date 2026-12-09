@@ -13,6 +13,7 @@ from hypothesis.stateful import RuleBasedStateMachine, initialize
 from model import Model
 from rules.big import BigRules
 from rules.catalog import CatalogRules
+from rules.constraints import UNIQUE_SCHEMA, ConstraintRules
 from rules.data import DataRules
 from rules.durability import DurabilityRules
 from rules.extensions import ExtensionRules
@@ -38,6 +39,7 @@ class LadybugSim(
     DataRules,
     TransactionRules,
     CatalogRules,
+    ConstraintRules,
     PreparedRules,
     SessionRules,
     ExtensionRules,
@@ -109,6 +111,9 @@ class LadybugSim(
             self.model.pk_index = "person_pk"
         if self.has_blobs():
             self.ok(BLOB_SCHEMA)
+        if self.has_unique():
+            for statement in UNIQUE_SCHEMA:
+                self.ok(statement)
         if self.has_graph():
             self.ok(f"CREATE GRAPH {GRAPH}")
             self.in_graph(lambda: self.ok(GRAPH_SCHEMA))

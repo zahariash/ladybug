@@ -97,6 +97,8 @@ class Checks(Session):
         if self.has_blobs():
             actual, expected = self.blob_rows(), Counter(self.model.blobs.items())
             assert actual == expected, diff(actual, expected)
+        if self.has_unique():
+            self.check_unique()
         for i, values in self.model.tables.items():
             # SERIAL ids must be unique; values are compared as a multiset.
             rows = self.rows(f"MATCH (t:T{i}) RETURN t.id, t.v")
@@ -109,6 +111,23 @@ class Checks(Session):
             )
             actual = Counter(self.rows("MATCH (d:Doc) RETURN d.id, d.text, d.emb"))
             assert actual == expected, diff(actual, expected)
+
+    def check_unique(self) -> None:
+        """U's rows, its constraints, and the rows holding the first row's keys."""
+        uniq = self.model.uniq
+        expected = Counter((id, *row) for id, row in uniq.items())
+        actual = Counter(self.rows("MATCH (u:U) RETURN u.id, u.k, u.s, u.n"))
+        assert actual == expected, diff(actual, expected)
+        names = {name for (name,) in self.rows("CALL show_constraints() RETURN name")}
+        assert names == {"u_k"} | ({"u_s"} if self.model.uniq_s else set()), names
+        for id, (k, s, _) in list(uniq.items())[:1]:
+            if k is not None:
+                rows = self.rows("MATCH (u:U) WHERE u.k = $k RETURN u.id", dict(k=k))
+                assert rows == [(id,)], (k, rows)
+            if s is not None:
+                rows = self.rows("MATCH (u:U) WHERE u.s = $s RETURN u.id", dict(s=s))
+                held = sorted((i,) for i, row in uniq.items() if row[1] == s)
+                assert sorted(rows) == held, (s, rows, held)
 
     @invariant()
     def catalog_matches_model(self):
@@ -131,6 +150,8 @@ class Checks(Session):
             expected.add("CS")
         if self.has_blobs():
             expected.add("Blob")
+        if self.has_unique():
+            expected.add("U")
         if self.options.loaded:
             expected.add("Doc")
         assert tables == expected, tables

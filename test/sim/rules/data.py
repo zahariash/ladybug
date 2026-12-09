@@ -94,6 +94,52 @@ class DataRules(Session):
         self.ok("MATCH (p:Person {id: $id}) SET p.age = $v", dict(id=id, v=age))
         self.model.update(id, "age", age)
 
+    @enabled("set_limit")
+    @precondition(lambda self: self.model.persons)
+    @rule(data=st.data(), span=st.integers(0, 60), age=st.integers(-100, 100), limit=st.integers(1, 5))
+    def update_with_limit(self, data, span, age, limit):
+        """A SET whose RETURN has a LIMIT updates every matched person, not only the rows the
+        LIMIT lets through."""
+        lo = data.draw(st.sampled_from(sorted(self.model.persons)))
+        ids = [i for i in self.model.persons if lo <= i <= lo + span]
+        if not all(self.snapshot_write_safe("update", i) for i in ids):
+            return
+        rows = self.rows(
+            "MATCH (p:Person) WHERE p.id >= $lo AND p.id <= $hi SET p.age = $v "
+            "RETURN p.id, p.age LIMIT $l",
+            dict(lo=lo, hi=lo + span, v=age, l=limit),
+        )
+        assert len(rows) == min(limit, len(ids)), (rows, len(ids))
+        assert all(i in ids and v == age for i, v in rows), rows
+        for i in ids:
+            self.model.update(i, "age", age)
+
+    @enabled("noop_update")
+    @precondition(lambda self: self.model.persons)
+    @rule(data=st.data(), span=st.integers(0, 60), age=ints, end=st.sampled_from(["same", "back"]))
+    def update_to_same_value(self, data, span, age, end):
+        """Updates that leave values as they are: every column set to itself, and in a
+        transaction an age changed and then set back to what it was."""
+        lo = data.draw(st.sampled_from(sorted(self.model.persons)))
+        ids = [i for i in self.model.persons if lo <= i <= lo + span]
+        if not all(self.snapshot_write_safe("update", i) for i in ids):
+            return
+        where = "MATCH (p:Person) WHERE p.id >= $lo AND p.id <= $hi"
+        bounds = dict(lo=lo, hi=lo + span)
+        if end == "same":
+            columns = ", ".join(f"p.{column} = p.{column}" for column in self.model.columns)
+            self.ok(f"{where} SET {columns}", bounds)
+            return
+        old = self.model.persons[lo]["age"]
+        self.ok("BEGIN TRANSACTION")
+        self.ok(f"{where} SET p.age = $v", dict(**bounds, v=age))
+        self.ok("MATCH (p:Person {id: $id}) SET p.age = $v", dict(id=lo, v=old))
+        expected = [(i, old if i == lo else age) for i in ids]
+        self.check(f"{where} RETURN p.id, p.age", bounds, expected, alone=True)
+        self.ok("COMMIT")
+        for i in ids:
+            self.model.update(i, "age", old if i == lo else age)
+
     @enabled("persons")
     @rule(id=small_ids)
     def delete_person(self, id):
@@ -201,6 +247,7 @@ class DataRules(Session):
             del self.model.knows[key]
 
     @enabled("knows")
+    @precondition(lambda self: "rel_set" not in self.options.skipped)
     @rule(src=small_ids, dst=small_ids, since=ints)
     def update_knows(self, src, dst, since):
         self.ok(
