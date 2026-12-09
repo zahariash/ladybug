@@ -414,7 +414,7 @@ class SessionRules(Session):
         self.slow_waits -= 1
         self.fails("CHECKPOINT", None, CHECKPOINT_BLOCKED)
 
-    @enabled("copy_rollback", writes=False)
+    @enabled("copy_timeout", writes=False)
     @precondition(
         lambda self: (
             self.multi_writes
