@@ -27,10 +27,30 @@ docs/testing.md for how to run it.
 
 from __future__ import annotations
 
+import hypothesis.core
+from hypothesis import seed, settings
+from hypothesis.errors import FlakyStrategyDefinition
 from hypothesis.stateful import run_state_machine_as_test
 from machine import LadybugSim
+from session import FAILURES, RULE_RUNS
 
 
 def test_simulation(sim_options, sim_settings) -> None:
     LadybugSim.options = sim_options
-    run_state_machine_as_test(LadybugSim, settings=sim_settings)
+    LadybugSim.workloads = 0
+    failures, restarts = len(FAILURES), 0
+    while (left := sim_settings.max_examples - LadybugSim.workloads) > 0:
+        try:
+            rest = settings(sim_settings, max_examples=left)
+            run_state_machine_as_test(LadybugSim, settings=rest)
+            return
+        except FlakyStrategyDefinition:
+            # No engine failure: a step's outcome depended on timing (a kill in mid-statement, a
+            # full disk), so a workload that drew the same choices again met another state. The
+            # workloads left run on another seed.
+            if len(FAILURES) > failures:
+                raise
+            restarts += 1
+            RULE_RUNS["restart: flaky data generation"] += 1
+            if hypothesis.core.global_force_seed is not None:
+                seed(f"{hypothesis.core.global_force_seed}-{restarts}")(LadybugSim)

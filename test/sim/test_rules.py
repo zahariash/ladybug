@@ -9,6 +9,9 @@ from types import SimpleNamespace
 
 import conftest
 import pytest
+import test_simulation
+from hypothesis import settings
+from hypothesis.errors import FlakyStrategyDefinition
 from known import known_rules
 from model import Model
 from rules.data import copy_query, csv_field
@@ -517,3 +520,19 @@ def test_a_snapshot_of_a_dropped_table_holds_back_checkpoints() -> None:
     assert Session.drop_table_safe(session, 0)
     model.tables[0] = []
     assert Session.checkpoint_keeps_snapshots(session)
+
+
+def test_flaky_data_generation_restarts_with_the_workloads_left(monkeypatch) -> None:
+    sizes = []
+
+    def run(machine, settings) -> None:
+        sizes.append(settings.max_examples)
+        if len(sizes) == 1:
+            machine.workloads += 3
+            raise FlakyStrategyDefinition("the same choices met another state")
+
+    monkeypatch.setattr(test_simulation, "run_state_machine_as_test", run)
+    monkeypatch.setattr(test_simulation, "RULE_RUNS", Counter())
+    test_simulation.test_simulation(Options(), settings(max_examples=10))
+    assert sizes == [10, 7]
+

@@ -51,6 +51,7 @@ class LadybugSim(
     RuleBasedStateMachine,
 ):
     dir = None
+    workloads = 0  # how many ended, for test_simulation
 
     @initialize(
         threads=st.integers(1, 8),
@@ -125,6 +126,7 @@ class LadybugSim(
                 self.model.ck2[(src, dst, 0)] += 1
 
     def teardown(self):
+        type(self).workloads += 1
         # Hypothesis calls teardown in a finally block, so a failing step's error is in flight;
         # its own exceptions, which end an example early, are not failures.
         error = sys.exc_info()[1]
