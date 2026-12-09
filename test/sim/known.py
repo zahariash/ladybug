@@ -118,6 +118,11 @@ KNOWN_BUGS = [
         "it sees that was checkpointed and then replaced (not filed)",
     ),
     Known(
+        "snapshot_dropped_table",
+        "a read-only snapshot that still sees a dropped table fails on it after a CHECKPOINT "
+        "(not filed)",
+    ),
+    Known(
         "concurrent_detach",
         "an edge added to a node another overlapping transaction deletes stays as a dangling "
         "edge: both commit, and the relationship count disagrees with the join (not filed)",
