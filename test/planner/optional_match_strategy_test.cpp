@@ -186,6 +186,17 @@ TEST_F(OptionalMatchStrategyTest, CollectMembershipNeedsAggregationThatHidesPadd
                    "OPTIONAL MATCH (p)-[e:knows]->(b:person) WHERE b IN friends "
                    "RETURN p.ID, COUNT(e), SIZE(COLLECT(b))");
     EXPECT_TRUE(hasCollectUnwind(root->getLastOperator().get()));
+    // Other columns of the outer row ride through the rewrite's DISTINCT.
+    for (const std::string query :
+        {"MATCH (p:person)-[:knows]->(f:person) WITH p, COLLECT(f) AS friends, COUNT(*) AS m "
+         "OPTIONAL MATCH (a:person)-[:knows]->(b:person) WHERE b IN friends "
+         "WITH p, m, COUNT(b) AS n RETURN p.ID, m, n",
+            "MATCH (p:person)-[:knows]->(f:person) WITH p, COLLECT(f) AS friends "
+            "WITH p, friends, RANDOM() AS r "
+            "OPTIONAL MATCH (a:person)-[:knows]->(b:person) WHERE b IN friends "
+            "WITH p, r, COUNT(b) AS n RETURN p.ID, n"}) {
+        EXPECT_TRUE(hasCollectUnwind(getRoot(query)->getLastOperator().get())) << query;
+    }
 }
 
 TEST_F(OptionalMatchStrategyTest, CollectMembershipSkippedAfterLeftJoin) {

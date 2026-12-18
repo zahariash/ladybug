@@ -26,28 +26,37 @@ void AggKeyDependencyOptimizer::visitOperator(planner::LogicalOperator* op) {
     visitOperatorSwitch(op);
 }
 
+// Preserve payloads installed by earlier planner passes (e.g. staged pre-aggregation carries join
+// keys/group deps its own soundness analysis proved constant per group; the collect-membership and
+// seeded-chain rewrites carry the outer row's other values through their DISTINCT). Dropping them
+// would leave downstream scopes referencing non-existent columns, or recomputing values such as
+// aggregates. Keep only those still bound in the operator's input scope.
+static void keepInstalledPayloads(const LogicalOperator& op, const expression_vector& keys,
+    const expression_vector& installed, expression_vector& dependentKeys) {
+    if (op.getNumChildren() != 1 || op.getChild(0)->getSchema() == nullptr) {
+        return;
+    }
+    auto& inSchema = *op.getChild(0)->getSchema();
+    std::unordered_set<std::string> names;
+    for (auto& expr : keys) {
+        names.insert(expr->getUniqueName());
+    }
+    for (auto& dep : dependentKeys) {
+        names.insert(dep->getUniqueName());
+    }
+    for (auto& existing : installed) {
+        if (!names.contains(existing->getUniqueName()) && inSchema.isExpressionInScope(*existing)) {
+            names.insert(existing->getUniqueName());
+            dependentKeys.push_back(existing);
+        }
+    }
+}
+
 void AggKeyDependencyOptimizer::visitAggregate(planner::LogicalOperator* op) {
     auto agg = (LogicalAggregate*)op;
     auto [keys, dependentKeys] = resolveKeysAndDependentKeys(agg->getKeys());
     agg->setKeys(keys);
-    // Preserve payloads installed by earlier planner passes (e.g. staged
-    // pre-aggregation carries join keys/group deps its own soundness analysis proved
-    // constant per group). Dropping them would leave downstream scopes referencing
-    // non-existent columns. Keep only those still bound in the agg's input scope.
-    if (op->getNumChildren() == 1 && op->getChild(0)->getSchema() != nullptr) {
-        auto& inSchema = *op->getChild(0)->getSchema();
-        std::unordered_set<std::string> payloadNames;
-        for (auto& dep : dependentKeys) {
-            payloadNames.insert(dep->getUniqueName());
-        }
-        for (auto& existing : agg->getDependentKeys()) {
-            if (!payloadNames.contains(existing->getUniqueName()) &&
-                inSchema.isExpressionInScope(*existing)) {
-                payloadNames.insert(existing->getUniqueName());
-                dependentKeys.push_back(existing);
-            }
-        }
-    }
+    keepInstalledPayloads(*op, keys, agg->getDependentKeys(), dependentKeys);
     agg->setDependentKeys(dependentKeys);
     // A COLLECT built per group key set K0 yields exactly one list per K0 group, so the
     // collected variable is functionally determined by K0. Record that for downstream
@@ -73,6 +82,7 @@ void AggKeyDependencyOptimizer::visitDistinct(planner::LogicalOperator* op) {
     auto distinct = (LogicalDistinct*)op;
     auto [keys, dependentKeys] = resolveKeysAndDependentKeys(distinct->getKeys());
     distinct->setKeys(keys);
+    keepInstalledPayloads(*op, keys, distinct->getPayloads(), dependentKeys);
     distinct->setPayloads(dependentKeys);
 }
 
