@@ -308,7 +308,7 @@ void Planner::planBaseTableScans(const QueryGraphPlanningInfo& info) {
                 // (level-1 filter emission only sees full node scans), producing wrong
                 // results for unnested EXISTS/OPTIONAL subqueries.
                 if (hasConstantPredicate(*queryNode, info.predicates) ||
-                    info.needsPropertyScan(*queryNode, getProperties(*queryNode))) {
+                    info.needsPropertyScan(*queryNode)) {
                     planNodeScan(nodePos);
                 } else {
                     planNodeIDScan(nodePos);
@@ -356,7 +356,7 @@ void Planner::planCorrelatedExpressionsScan(const QueryGraphPlanningInfo& info) 
     for (auto nodePos = 0u; nodePos < queryGraph->getNumQueryNodes(); ++nodePos) {
         auto queryNode = queryGraph->getQueryNode(nodePos);
         if (info.containsCorrExpr(*queryNode->getInternalID()) &&
-            info.needsPropertyScan(*queryNode, getProperties(*queryNode))) {
+            info.needsPropertyScan(*queryNode)) {
             nodesToScan.push_back(queryNode);
         }
     }

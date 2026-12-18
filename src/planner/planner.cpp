@@ -20,9 +20,8 @@ bool QueryGraphPlanningInfo::containsCorrExpr(const Expression& expr) const {
     return false;
 }
 
-bool QueryGraphPlanningInfo::needsPropertyScan(const NodeExpression& node,
-    const expression_vector& properties) const {
-    return !properties.empty() && unwoundNodeIDs.contains(node.getInternalID());
+bool QueryGraphPlanningInfo::needsPropertyScan(const NodeExpression& node) const {
+    return unwoundNodeIDs.contains(node.getInternalID());
 }
 
 expression_vector PropertyExprCollection::getProperties(const Expression& pattern) const {

@@ -45,15 +45,14 @@ struct QueryGraphPlanningInfo {
     SubqueryPlanningType subqueryType = SubqueryPlanningType::NONE;
     binder::expression_vector corrExprs;
     cardinality_t corrExprsCard = 0;
-    // IDs of the correlated nodes that UNWIND took out of a list. Such a node arrives with its ID
-    // alone, so the properties read from it have to be scanned.
+    // IDs of the correlated nodes that UNWIND took out of a list and whose properties the outer
+    // plan does not have yet. Such a node arrives with its ID alone, so they have to be scanned.
     binder::expression_set unwoundNodeIDs;
     // Join hint info.
     std::shared_ptr<binder::BoundJoinHintNode> hint = nullptr;
 
     bool containsCorrExpr(const binder::Expression& expr) const;
-    bool needsPropertyScan(const binder::NodeExpression& node,
-        const binder::expression_vector& properties) const;
+    bool needsPropertyScan(const binder::NodeExpression& node) const;
 };
 
 // Clause whose correlated leg Planner::planCorrelatedLeg decorrelates.
@@ -258,6 +257,8 @@ public:
     // from the leg, plans the inner side of the strategy it decides and, for the replay shape
     // (CORRELATED), appends the ACCUMULATE that feeds the replay to outerPlan. The returned leg
     // carries the filled decision.
+    binder::expression_set getUnwoundNodeIDsToScan(
+        const binder::QueryGraphCollection& queryGraphCollection, const Schema& outerSchema) const;
     CorrelatedLegPlan planCorrelatedLeg(CorrelatedOptionalLegDecision decision,
         const binder::QueryGraphCollection& queryGraphCollection,
         const binder::expression_vector& predicates,

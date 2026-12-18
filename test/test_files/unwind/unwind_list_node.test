@@ -166,3 +166,24 @@ Binder exception: Cannot bind n as node pattern.
 -STATEMENT MATCH (x:A) WITH collect(x) AS xs UNWIND xs AS a MATCH (a) WHERE EXISTS { MATCH (c:B) } MATCH (a)-[:R]->(b:B) RETURN a.id, b.id;
 ---- 1
 1|10
+-STATEMENT MATCH (x:A) WITH collect(x) AS xs UNWIND xs AS a MATCH (a) WHERE a.flag >= 0 OPTIONAL MATCH p = (a)-[:R]->(b:B) WHERE a.flag = 1 RETURN a.id, length(p);
+---- 2
+1|1
+2|
+-STATEMENT MATCH (x:A) WITH collect(x) AS xs UNWIND xs AS a MATCH (a)-[:R]->(b:B) RETURN a.id AS i, a.flag AS f UNION ALL MATCH (a:A) OPTIONAL MATCH (a)-[:R]->(b:B) WHERE a.flag = 1 RETURN a.id AS i, b.id AS f;
+---- 3
+1|1
+1|10
+2|
+-STATEMENT CREATE REL TABLE S(FROM A TO A);
+---- ok
+-STATEMENT MATCH (a:A {id: 1}) CREATE (a)-[:S]->(a);
+---- ok
+-STATEMENT MATCH (x:A) WITH collect(x) AS xs UNWIND xs AS a OPTIONAL MATCH p = (a)-[:S]->(a) RETURN a.id, length(p);
+---- 2
+1|1
+2|
+-STATEMENT MATCH (x:A) WITH collect(x) AS xs UNWIND xs AS a RETURN a.id, EXISTS { MATCH (a)-[:S]->(a) WHERE a.flag = 1 };
+---- 2
+1|True
+2|False

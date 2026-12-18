@@ -1,3 +1,4 @@
+#include "binder/expression/property_expression.h"
 #include "binder/expression_visitor.h"
 #include "binder/query/reading_clause/bound_load_from.h"
 #include "binder/query/reading_clause/bound_match_clause.h"
@@ -63,6 +64,24 @@ void Planner::planUnwindClause(const BoundReadingClause& boundReadingClause, Log
     if (unwindClause.getIDExpr() != nullptr) {
         unwoundNodeIDs.insert(unwindClause.getIDExpr());
     }
+}
+
+expression_set Planner::getUnwoundNodeIDsToScan(const QueryGraphCollection& queryGraphCollection,
+    const Schema& outerSchema) const {
+    expression_set result;
+    for (auto& node : queryGraphCollection.getQueryNodes()) {
+        if (!unwoundNodeIDs.contains(node->getInternalID())) {
+            continue;
+        }
+        for (auto& property : getProperties(*node)) {
+            if (!property->constCast<PropertyExpression>().isInternalID() &&
+                !outerSchema.isExpressionInScope(*property)) {
+                result.insert(node->getInternalID());
+                break;
+            }
+        }
+    }
+    return result;
 }
 
 class PredicatesDependencyAnalyzer {

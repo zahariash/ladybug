@@ -238,7 +238,7 @@ CorrelatedLegPlan Planner::planCorrelatedLeg(CorrelatedOptionalLegDecision decis
     auto info = QueryGraphPlanningInfo();
     info.hint = std::move(hint);
     info.corrExprsCard = outerPlan.getCardinality();
-    info.unwoundNodeIDs = unwoundNodeIDs;
+    info.unwoundNodeIDs = getUnwoundNodeIDsToScan(queryGraphCollection, outerSchema);
     CorrelatedLegPlan leg;
     leg.decision = decision;
     const auto strategy = decision.decide();
@@ -432,7 +432,7 @@ void Planner::planRegularMatch(const QueryGraphCollection& queryGraphCollection,
         info.subqueryType = SubqueryPlanningType::UNNEST_CORRELATED;
         info.corrExprs = joinNodeIDs;
         info.corrExprsCard = leftPlan.getCardinality();
-        info.unwoundNodeIDs = unwoundNodeIDs;
+        info.unwoundNodeIDs = getUnwoundNodeIDsToScan(queryGraphCollection, *leftPlan.getSchema());
         auto rightPlan = planQueryGraphCollectionInNewContext(queryGraphCollection, info);
         if (leftPlan.hasUpdate()) {
             appendHashJoin(joinNodeIDs, JoinType::INNER, rightPlan, leftPlan, leftPlan);
