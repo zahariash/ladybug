@@ -320,7 +320,7 @@ void Planner::appendCorrelatedLegJoin(CorrelatedLegPlan& leg, std::shared_ptr<Ex
 void Planner::planOptionalMatch(const QueryGraphCollection& queryGraphCollection,
     const expression_vector& predicates, std::shared_ptr<Expression> mark,
     std::shared_ptr<Expression> matchedFlag, LogicalPlan& leftPlan,
-    std::shared_ptr<BoundJoinHintNode> hint) {
+    std::shared_ptr<BoundJoinHintNode> hint, const BoundProjectionBody* nextProjection) {
     expression_vector legPredicates = predicates;
     auto decision = CorrelatedOptionalLegDecision::forClause(CorrelatedClause::OPTIONAL_MATCH,
         mark != nullptr /* isMergeCheck */, hint != nullptr);
@@ -329,7 +329,7 @@ void Planner::planOptionalMatch(const QueryGraphCollection& queryGraphCollection
     if (!leftPlan.isEmpty() && !decision.legacyPath) {
         // Unnest COLLECT-then-IN into (group key, element) rows before anything else;
         // on success legPredicates holds equalities and leftPlan carries element rows.
-        tryUnnestCollectMembership(queryGraphCollection, legPredicates, leftPlan);
+        tryUnnestCollectMembership(queryGraphCollection, legPredicates, nextProjection, leftPlan);
     }
     expression_vector correlatedExprs;
     if (!leftPlan.isEmpty()) {

@@ -10,10 +10,11 @@ using namespace lbug::common;
 namespace lbug {
 namespace planner {
 
-void Planner::planReadingClause(const BoundReadingClause& readingClause, LogicalPlan& plan) {
+void Planner::planReadingClause(const BoundReadingClause& readingClause,
+    const BoundProjectionBody* nextProjection, LogicalPlan& plan) {
     switch (readingClause.getClauseType()) {
     case ClauseType::MATCH: {
-        planMatchClause(readingClause, plan);
+        planMatchClause(readingClause, nextProjection, plan);
     } break;
     case ClauseType::UNWIND: {
         planUnwindClause(readingClause, plan);
@@ -29,7 +30,8 @@ void Planner::planReadingClause(const BoundReadingClause& readingClause, Logical
     }
 }
 
-void Planner::planMatchClause(const BoundReadingClause& readingClause, LogicalPlan& plan) {
+void Planner::planMatchClause(const BoundReadingClause& readingClause,
+    const BoundProjectionBody* nextProjection, LogicalPlan& plan) {
     auto& boundMatchClause = readingClause.constCast<BoundMatchClause>();
     auto queryGraphCollection = boundMatchClause.getQueryGraphCollection();
     auto predicates = boundMatchClause.getConjunctivePredicates();
@@ -46,7 +48,7 @@ void Planner::planMatchClause(const BoundReadingClause& readingClause, LogicalPl
     } break;
     case MatchClauseType::OPTIONAL_MATCH: {
         planOptionalMatch(*queryGraphCollection, predicates, nullptr /* mark */,
-            boundMatchClause.getMatchedFlag(), plan, boundMatchClause.getHint());
+            boundMatchClause.getMatchedFlag(), plan, boundMatchClause.getHint(), nextProjection);
     } break;
     default:
         UNREACHABLE_CODE;

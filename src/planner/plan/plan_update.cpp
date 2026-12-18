@@ -128,7 +128,7 @@ void Planner::planMergeClause(const BoundUpdatingClause& updatingClause, Logical
             selfLoop.rel->setDstNode(selfLoop.matchEndNode);
         }
         planOptionalMatch(*mergeClause.getQueryGraphCollection(), predicates, existenceMark,
-            nullptr /* matchedFlag */, plan, nullptr /* hint */);
+            nullptr /* matchedFlag */, plan, nullptr /* hint */, nullptr /* nextProjection */);
     }
     // A per-row primary-key lookup in the MERGE's pipeline would see what the MERGE of an earlier
     // row wrote.

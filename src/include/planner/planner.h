@@ -206,8 +206,12 @@ public:
     void planLatePropertyFetch(const binder::LatePropertyFetch& fetch, LogicalPlan& plan);
 
     // Plan read.
-    void planReadingClause(const binder::BoundReadingClause& readingClause, LogicalPlan& plan);
-    void planMatchClause(const binder::BoundReadingClause& readingClause, LogicalPlan& plan);
+    // nextProjection: the projection body that reads the clause's rows with no other clause in
+    // between, or nullptr.
+    void planReadingClause(const binder::BoundReadingClause& readingClause,
+        const binder::BoundProjectionBody* nextProjection, LogicalPlan& plan);
+    void planMatchClause(const binder::BoundReadingClause& readingClause,
+        const binder::BoundProjectionBody* nextProjection, LogicalPlan& plan);
     void planUnwindClause(const binder::BoundReadingClause& readingClause, LogicalPlan& plan);
     void planTableFunctionCall(const binder::BoundReadingClause& readingClause, LogicalPlan& plan);
 
@@ -239,7 +243,8 @@ public:
     void planOptionalMatch(const binder::QueryGraphCollection& queryGraphCollection,
         const binder::expression_vector& predicates, std::shared_ptr<binder::Expression> mark,
         std::shared_ptr<binder::Expression> matchedFlag, LogicalPlan& leftPlan,
-        std::shared_ptr<binder::BoundJoinHintNode> hint);
+        std::shared_ptr<binder::BoundJoinHintNode> hint,
+        const binder::BoundProjectionBody* nextProjection);
     void appendMatchedFlag(const std::shared_ptr<binder::Expression>& matchedFlag,
         LogicalPlan& plan);
     void planRegularMatch(const binder::QueryGraphCollection& queryGraphCollection,
@@ -392,10 +397,12 @@ public:
     // COLLECT(x) AS C ... OPTIONAL MATCH ... WHERE y IN C becomes (group key, element)
     // rows plus y = x, so the membership test hash-joins instead of scanning a list
     // per row. Rewrites predicates in place; extends leftPlan with UNWIND + DISTINCT.
-    // Returns false (leaving everything untouched) unless the shape provably preserves
-    // semantics. See plan_collect_membership.cpp for the conditions.
+    // nextProjection is the projection body that reads the clause's rows next (see
+    // planReadingClause). Returns false, leaving everything untouched, for any shape outside
+    // the conditions listed in plan_collect_membership.cpp.
     bool tryUnnestCollectMembership(const binder::QueryGraphCollection& queryGraphCollection,
-        binder::expression_vector& predicates, LogicalPlan& leftPlan);
+        binder::expression_vector& predicates, const binder::BoundProjectionBody* nextProjection,
+        LogicalPlan& leftPlan);
     // Property collect-membership unnest with PK-seeded chain (Q12): rewrites
     // `node.Prop IN COLLECT(node.Prop)` + plans the leg as a PK-seeded chain with an
     // anchor meet (see plan_seeded_chain.cpp). Consumes the whole leg on success.

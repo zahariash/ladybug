@@ -1,7 +1,10 @@
 #include "binder/binder.h"
 #include "binder/expression/aggregate_function_expression.h"
 #include "binder/expression/expression_util.h"
+#include "binder/expression/property_expression.h"
 #include "binder/expression_binder.h"
+#include "binder/expression_visitor.h"
+#include "binder/query/return_with_clause/bound_projection_body.h"
 #include "main/client_context.h"
 #include "planner/operator/logical_aggregate.h"
 #include "planner/operator/logical_distinct.h"
@@ -19,15 +22,125 @@ namespace planner {
 // Rewrites an IN-membership test over an outer COLLECT-built node list (y bound
 // inside the OPTIONAL MATCH leg) into (group key, element) rows plus an equality
 // predicate: WITH DISTINCT k, x._ID plus y._ID = x._ID. The list form forces per-row
-// list scans/copies/hashes; the row form hash-joins instead. Sound when every collect
-// group is non-empty (collect input is inner, so groups form from actual rows and x
-// is non-null) and the rows reach the leg without fanning out (only
-// pass-through/reducing ops between). Implemented append-natively: UNWIND (with
+// list scans/copies/hashes; the row form hash-joins instead. Needs every collect
+// group non-empty (collect input is inner, so groups form from actual rows and x
+// is non-null), the rows reaching the leg without fanning out (only
+// pass-through/reducing ops between), and an aggregation after the clause that hides the
+// padding rows (see below). Implemented append-natively: UNWIND (with
 // idExpr, so x._ID is materialized into scope like a bound node-list UNWIND) +
 // DISTINCT are appended to the outer plan (schemas maintained by the append helpers)
 // and the predicate is rebuilt with the expression binder, so downstream planning
 // (including unnest analysis, which turns the equality into a hash-join key) proceeds
 // unchanged.
+// The LEFT join then pads a NULL row for every element the leg does not match, where OPTIONAL
+// MATCH pads one per outer row and only when nothing matches. So the clause's rows must go
+// straight into an aggregation that cannot see the padding rows: it groups by values from before
+// the clause, and aggregates only leg values that are NULL on padding rows (aggregates skip
+// NULLs), as LDBC SNB complex-5's COUNT(post) does.
+
+// The leg's own variables, which are NULL on a padding row. The binder rejects binding a
+// relationship variable a second time, so every relationship of the leg is its own.
+static std::unordered_set<std::string> collectLegOnlyVarNames(
+    const QueryGraphCollection& collection, const Schema& outerSchema) {
+    std::unordered_set<std::string> names;
+    for (auto& node : collection.getQueryNodes()) {
+        if (!outerSchema.isExpressionInScope(*node->getInternalID())) {
+            names.insert(node->getUniqueName());
+        }
+    }
+    for (auto& rel : collection.getQueryRels()) {
+        names.insert(rel->getUniqueName());
+    }
+    return names;
+}
+
+static bool isNullOnPaddingRows(const Expression& expr,
+    const std::unordered_set<std::string>& legOnlyVars) {
+    if (expr.expressionType == ExpressionType::PROPERTY) {
+        return legOnlyVars.contains(expr.constCast<PropertyExpression>().getVariableName());
+    }
+    return expr.expressionType == ExpressionType::PATTERN &&
+           legOnlyVars.contains(expr.getUniqueName());
+}
+
+// Whether `expr`, computed by the projection after the clause, has the same value with and
+// without the padding rows. Values from before the clause qualify, except the list, which the
+// rewrite drops. The leg's variables may only be read by an aggregate whose argument is NULL on
+// padding rows.
+static bool ignoresPaddingRows(const std::shared_ptr<Expression>& expr,
+    const std::unordered_set<std::string>& outerScope,
+    const std::unordered_set<std::string>& legOnlyVars, const std::string& listName) {
+    if (outerScope.contains(expr->getUniqueName())) {
+        return expr->getUniqueName() != listName;
+    }
+    switch (expr->expressionType) {
+    case ExpressionType::AGGREGATE_FUNCTION:
+        // Every aggregate skips NULL input: AggregateHashTable and SimpleAggregate skip a flat
+        // NULL, and each function's updateAll an unflat one.
+        return expr->getNumChildren() == 1 && isNullOnPaddingRows(*expr->getChild(0), legOnlyVars);
+    case ExpressionType::PROPERTY:
+        return !legOnlyVars.contains(expr->constCast<PropertyExpression>().getVariableName());
+    case ExpressionType::PATTERN:
+        return !legOnlyVars.contains(expr->getUniqueName());
+    case ExpressionType::FUNCTION:
+        // A volatile value differs on every row, padding rows included.
+        if (ExpressionVisitor::isVolatile(*expr)) {
+            return false;
+        }
+        break;
+    case ExpressionType::OR:
+    case ExpressionType::XOR:
+    case ExpressionType::AND:
+    case ExpressionType::NOT:
+    case ExpressionType::EQUALS:
+    case ExpressionType::NOT_EQUALS:
+    case ExpressionType::GREATER_THAN:
+    case ExpressionType::GREATER_THAN_EQUALS:
+    case ExpressionType::LESS_THAN:
+    case ExpressionType::LESS_THAN_EQUALS:
+    case ExpressionType::IS_NULL:
+    case ExpressionType::IS_NOT_NULL:
+    case ExpressionType::LITERAL:
+    case ExpressionType::PARAMETER:
+    case ExpressionType::CASE_ELSE:
+        break;
+    // Variables the clause binds, such as its matched flag (NULL on padding rows) and paths over
+    // it, and expressions that read values their children do not show.
+    case ExpressionType::VARIABLE:
+    case ExpressionType::PATH:
+    case ExpressionType::STAR:
+    case ExpressionType::SUBQUERY:
+    case ExpressionType::GRAPH:
+    case ExpressionType::LAMBDA:
+    case ExpressionType::INVALID:
+        return false;
+    }
+    for (auto& child : ExpressionChildrenCollector::collectChildren(*expr)) {
+        if (!ignoresPaddingRows(child, outerScope, legOnlyVars, listName)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool hidesPaddingRows(const BoundProjectionBody* projection,
+    const std::unordered_set<std::string>& outerScope,
+    const std::unordered_set<std::string>& legOnlyVars, const std::string& listName) {
+    if (projection == nullptr || !projection->hasAggregateExpressions()) {
+        return false;
+    }
+    auto expressions = projection->getProjectionExpressions();
+    // ORDER BY runs after the aggregation and reads only its columns today; checked in case that
+    // changes.
+    auto& orderBy = projection->getOrderByExpressions();
+    expressions.insert(expressions.end(), orderBy.begin(), orderBy.end());
+    for (auto& expr : expressions) {
+        if (!ignoresPaddingRows(expr, outerScope, legOnlyVars, listName)) {
+            return false;
+        }
+    }
+    return true;
+}
 
 // Top-down search for the nearest AGGREGATE producing the collect variable (by unique
 // name) via a single-arg COLLECT. Read-only; other aggregates in the same op ride along
@@ -63,7 +176,8 @@ static planner::LogicalOperator* findCollectAggregate(planner::LogicalOperator* 
 }
 
 bool Planner::tryUnnestCollectMembership(const QueryGraphCollection& queryGraphCollection,
-    expression_vector& predicates, LogicalPlan& leftPlan) {
+    expression_vector& predicates, const BoundProjectionBody* nextProjection,
+    LogicalPlan& leftPlan) {
     if (!clientContext->getClientConfig()->enablePlanOptimizer) {
         return false;
     }
@@ -122,7 +236,9 @@ bool Planner::tryUnnestCollectMembership(const QueryGraphCollection& queryGraphC
         }
         convertibles.push_back({i, elemObj});
     }
-    if (convertibles.empty()) {
+    // Each converted test becomes y = x over the same element x, so two of them would also force
+    // their elements to be equal.
+    if (convertibles.size() != 1) {
         return false;
     }
     // Every remaining reference to the list must vanish with the rewrite: no other uses
@@ -139,6 +255,10 @@ bool Planner::tryUnnestCollectMembership(const QueryGraphCollection& queryGraphC
         if (containsSubqueryOrLambda(predicates[i]) || containsRef(predicates[i], collectName)) {
             return false;
         }
+    }
+    if (!hidesPaddingRows(nextProjection, outerScope,
+            collectLegOnlyVarNames(queryGraphCollection, *leftPlan.getSchema()), collectName)) {
+        return false;
     }
     // Locate the producing aggregate and validate the shape: single-arg COLLECT over a
     // node pattern, non-empty group keys, and an inner (null-free) build subtree, so
@@ -159,6 +279,12 @@ bool Planner::tryUnnestCollectMembership(const QueryGraphCollection& queryGraphC
     // planning carry it into the leg (EXPRESSIONS_SCAN) and what lets the unnest
     // analyzer turn the equality into a hash-join key. A bare _ID property has no
     // expression children, so no analyzer can derive it from the element struct.
+    // A collected node still in scope (e.g. WITH a, COLLECT(a)) cannot be unwound into
+    // scope again.
+    auto elementID = collectArg->constCast<NodeExpression>().getInternalID();
+    if (leftPlan.getSchema()->isExpressionInScope(*elementID)) {
+        return false;
+    }
     if (subtreeHasNullSupply(aggOp)) {
         return false;
     }
@@ -194,7 +320,6 @@ bool Planner::tryUnnestCollectMembership(const QueryGraphCollection& queryGraphC
     // and element struct dropped, neither is needed downstream). The ID lands in the same
     // factorized group as the element with its own vector, so all downstream consumers map it as an
     // ordinary in-scope reference.
-    auto elementID = collectArg->constCast<NodeExpression>().getInternalID();
     auto unwind =
         std::make_shared<LogicalUnwind>(listObj, collectArg, elementID, leftPlan.getLastOperator());
     appendFlattens(unwind->getGroupsPosToFlatten(), leftPlan);
