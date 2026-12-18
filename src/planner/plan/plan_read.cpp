@@ -43,7 +43,8 @@ void Planner::planMatchClause(const BoundReadingClause& readingClause,
             info.hint = boundMatchClause.getHint();
             plan = planQueryGraphCollection(*queryGraphCollection, info);
         } else {
-            planRegularMatch(*queryGraphCollection, predicates, plan, boundMatchClause.getHint());
+            planRegularMatch(*queryGraphCollection, predicates, plan, boundMatchClause.getHint(),
+                nextProjection);
         }
     } break;
     case MatchClauseType::OPTIONAL_MATCH: {

@@ -199,6 +199,28 @@ TEST_F(OptionalMatchStrategyTest, CollectMembershipNeedsAggregationThatHidesPadd
     }
 }
 
+TEST_F(OptionalMatchStrategyTest, PropertySeededChainSkippedWhenListReadLater) {
+    // The PK-seeded chain drops the list from scope.
+    const std::string prefix = "MATCH (p:person)-[:knows]->(f:person) WITH p, COLLECT(f.ID) AS ids "
+                               "MATCH (x:person)-[:knows]->(c:person) WHERE c.ID IN ids ";
+    EXPECT_TRUE(
+        hasCollectUnwind(getRoot(prefix + "RETURN p.ID, x.ID, c.ID")->getLastOperator().get()));
+    // Other columns of the outer row ride through the rewrite's DISTINCT.
+    for (const std::string query :
+        {"MATCH (p:person)-[:knows]->(f:person) WITH p, COLLECT(f.ID) AS ids, COUNT(*) AS m "
+         "MATCH (x:person)-[:knows]->(c:person) WHERE c.ID IN ids RETURN p.ID, m, c.ID",
+            "MATCH (p:person)-[:knows]->(f:person) WITH p, COLLECT(f.ID) AS ids "
+            "WITH p, ids, RANDOM() AS r MATCH (x:person)-[:knows]->(c:person) WHERE c.ID IN ids "
+            "WITH p, r, COUNT(c) AS n RETURN p.ID, n"}) {
+        EXPECT_TRUE(hasCollectUnwind(getRoot(query)->getLastOperator().get())) << query;
+    }
+    for (const std::string tail :
+        {"RETURN p.ID, SIZE(ids), c.ID", "RETURN p.ID, c.ID ORDER BY SIZE(ids)",
+            "RETURN p.ID, c.ID, LIST_TRANSFORM([1], q -> SIZE(ids)) AS l"}) {
+        EXPECT_FALSE(hasCollectUnwind(getRoot(prefix + tail)->getLastOperator().get())) << tail;
+    }
+}
+
 TEST_F(OptionalMatchStrategyTest, CollectMembershipSkippedAfterLeftJoin) {
     // The collect subtree is nullable (LEFT join below the aggregate), so the rewrite
     // must not fire: no UNWIND over the list, leg stays correlated.

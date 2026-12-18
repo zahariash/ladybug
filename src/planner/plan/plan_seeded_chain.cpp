@@ -5,6 +5,7 @@
 #include "binder/binder.h"
 #include "binder/expression/aggregate_function_expression.h"
 #include "binder/expression_visitor.h"
+#include "binder/query/return_with_clause/bound_projection_body.h"
 #include "main/client_context.h"
 #include "planner/operator/logical_aggregate.h"
 #include "planner/operator/logical_distinct.h"
@@ -56,7 +57,9 @@ bool Planner::appendMissingNodeProperties(const NodeExpression& node, LogicalPla
 //      small and SIP-prunable.
 // Fires only for a single-graph leg that is a simple path from the seed node, with the
 // seed property the single-table PK (backed by a PK index), no predicate touching any
-// leg variable except the consumed IN and the anchor PK, and all rels non-recursive.
+// leg variable except the consumed IN and the anchor PK, all rels non-recursive, and the
+// projection right after the clause not reading the list, which the rewrite drops (a subquery
+// or lambda in it counts as a read).
 // Anything else returns false and the caller falls back to regular planning.
 
 // Top-down search for the nearest AGGREGATE producing the collect variable via a
@@ -93,6 +96,21 @@ static planner::LogicalOperator* findPropertyCollectAggregate(planner::LogicalOp
     return nullptr;
 }
 
+// The rewrite drops the list from scope. Without a projection right after the clause, a later
+// clause may read the list.
+static bool mayReadAfterClause(const BoundProjectionBody* nextProjection,
+    const std::string& listName) {
+    if (nextProjection == nullptr) {
+        return true;
+    }
+    auto expressions = nextProjection->getProjectionExpressions();
+    auto& orderBy = nextProjection->getOrderByExpressions();
+    expressions.insert(expressions.end(), orderBy.begin(), orderBy.end());
+    return std::any_of(expressions.begin(), expressions.end(), [&](const auto& expr) {
+        return containsSubqueryOrLambda(expr) || containsRef(expr, listName);
+    });
+}
+
 static bool isVarFree(const std::shared_ptr<Expression>& expr) {
     auto collector = DependentVarNameCollector();
     collector.visit(expr);
@@ -100,7 +118,8 @@ static bool isVarFree(const std::shared_ptr<Expression>& expr) {
 }
 
 bool Planner::tryPlanPropertySeededChain(const QueryGraphCollection& queryGraphCollection,
-    const expression_vector& predicates, LogicalPlan& leftPlan) {
+    const expression_vector& predicates, const BoundProjectionBody* nextProjection,
+    LogicalPlan& leftPlan) {
     if (!clientContext->getClientConfig()->enablePlanOptimizer) {
         return false;
     }
@@ -171,6 +190,9 @@ bool Planner::tryPlanPropertySeededChain(const QueryGraphCollection& queryGraphC
         if (containsSubqueryOrLambda(predicates[i]) || containsRef(predicates[i], collectName)) {
             return false;
         }
+    }
+    if (mayReadAfterClause(nextProjection, collectName)) {
+        return false;
     }
     // 2. Validate the producing COLLECT: single-arg over a property of the same
     // table/property, null-free subtree, no fan-out above it.

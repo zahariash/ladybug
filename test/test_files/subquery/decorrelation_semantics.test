@@ -1613,6 +1613,52 @@ True|2
 ---- 2
 1|3
 3|2
+-LOG CollectMembershipChainListReadAfter
+-STATEMENT MATCH (a:A)-[:R]->(b:B) WITH a, collect(b.id) AS ids MATCH (x:A)-[:R]->(c:B) WHERE c.id IN ids RETURN a.id, size(ids) AS k, x.id, c.id;
+---- 5
+1|2|1|10
+1|2|1|11
+1|2|3|11
+3|1|1|11
+3|1|3|11
+-STATEMENT MATCH (a:A)-[:R]->(b:B) WITH a, collect(b.id) AS ids MATCH (x:A)-[:R]->(c:B) WHERE c.id IN ids RETURN a.id, c.id ORDER BY size(ids), a.id, c.id;
+-CHECK_ORDER
+---- 5
+3|11
+3|11
+1|10
+1|11
+1|11
+-STATEMENT MATCH (a:A)-[:R]->(b:B) WITH a, collect(b.id) AS ids MATCH (x:A)-[:R]->(c:B) WHERE c.id IN ids UNWIND ids AS z RETURN a.id, c.id, z;
+---- 8
+1|10|10
+1|10|11
+1|11|10
+1|11|10
+1|11|11
+1|11|11
+3|11|11
+3|11|11
+-STATEMENT MATCH (a:A)-[:R]->(b:B) WITH a, collect(b.id) AS ids MATCH (x:A)-[:R]->(c:B) WHERE c.id IN ids RETURN a.id, x.id, c.id, list_transform([1], q -> size(ids)) AS l;
+---- 5
+1|1|10|[2]
+1|1|11|[2]
+1|3|11|[2]
+3|1|11|[1]
+3|3|11|[1]
+-STATEMENT BEGIN TRANSACTION;
+---- ok
+-STATEMENT MATCH (a:A)-[:R]->(b:B) WITH a, collect(b.id) AS ids MATCH (x:A)-[:R]->(c:B) WHERE c.id IN ids SET x.val = CASE WHEN size(ids) > 0 THEN 7 END RETURN count(*);
+---- 1
+5
+-STATEMENT MATCH (a:A) RETURN a.id, a.val;
+---- 4
+1|7
+2|
+3|7
+4|20
+-STATEMENT ROLLBACK;
+---- ok
 ]
 
 -DEFINE_STATEMENT_BLOCK WRITES [
