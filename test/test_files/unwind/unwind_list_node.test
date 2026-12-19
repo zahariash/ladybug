@@ -187,3 +187,46 @@ Binder exception: Cannot bind n as node pattern.
 ---- 2
 1|True
 2|False
+-STATEMENT MATCH (x:A) WITH collect(x) AS xs UNWIND xs AS a OPTIONAL MATCH p = (a)-[:R]->(b:B) MATCH (a {flag: 0}) RETURN a.id, b.id;
+---- 1
+2|
+-STATEMENT MATCH (x:A) WITH collect(x) AS xs UNWIND xs AS a OPTIONAL MATCH (a)-[:R]->(b:B) WHERE b.id = 99 MATCH (a {flag: 1})-[:S]->(c) RETURN a.id, c.id;
+---- 1
+1|1
+-STATEMENT MATCH (x:A) WITH collect(x) AS xs UNWIND xs AS a OPTIONAL MATCH p = (a)-[:R]->(b:B) RETURN a.id, EXISTS { MATCH (a {flag: 0}) };
+---- 2
+1|False
+2|True
+-STATEMENT CREATE (n:A {id: 9, flag: 7}) WITH collect(n) AS xs UNWIND xs AS a MATCH p = (a) WHERE a.flag = 7 RETURN a.id, properties(nodes(p), 'flag');
+---- 1
+9|[7]
+-STATEMENT MATCH (x:A) WITH collect(x) AS xs MATCH (y:A {id: 9}) DELETE y WITH xs UNWIND xs AS a RETURN a.id, COUNT { MATCH (a {flag: 0}) };
+---- 3
+1|0
+2|1
+9|0
+-STATEMENT MATCH (x:A) WITH collect(x) AS xs UNWIND xs AS a MATCH p = (a)-[:S]->(c:A) WHERE properties(nodes(p), 'flag')[1] = 1 RETURN a.id, c.id;
+---- 1
+1|1
+-STATEMENT MATCH (x:A) WITH collect(x) AS xs UNWIND xs AS a MATCH p = (a) WHERE any(n IN nodes(p) WHERE n.flag = 0) RETURN a.id;
+---- 1
+2
+-STATEMENT MATCH (x:A) WITH collect(x) AS xs UNWIND xs AS a MATCH p = (a)-[:S*1..2]->(c:A) WHERE properties(nodes(p), 'flag')[1] = 1 RETURN a.id, length(p);
+---- 2
+1|1
+1|2
+-STATEMENT MATCH (x:A) WITH collect(x) AS xs UNWIND xs AS a MATCH (c:A)-[:S]->(a {flag: c.flag}) RETURN a.id, c.id;
+---- 1
+1|1
+-STATEMENT CREATE (:A {id: 9, flag: 7});
+---- ok
+-STATEMENT MATCH (x:A:B) WITH collect(x) AS xs MATCH (y:A {id: 9}) DELETE y WITH xs UNWIND xs AS a MATCH p = (a) RETURN a.id, properties(nodes(p), 'flag')[1];
+---- 4
+1|1
+2|0
+9|
+10|
+-STATEMENT MATCH (x:A) WITH collect(x) AS xs UNWIND xs AS a OPTIONAL MATCH (a)-[:S]->(c) WHERE COUNT { MATCH q = (a)-[:R]->() WHERE properties(nodes(q), 'flag')[1] = 1 } > 0 RETURN a.id, c.id;
+---- 2
+1|1
+2|
