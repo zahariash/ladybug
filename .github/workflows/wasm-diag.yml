@@ -1,0 +1,85 @@
+name: wasm diag
+
+on:
+  push:
+    branches: [tmp/wasm-nightly-diag]
+  workflow_dispatch:
+
+jobs:
+  wasm-diag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Update submodules
+        run: git submodule update --init --recursive tools/wasm dataset extension
+
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build ccache
+
+      - name: Setup Emscripten
+        run: |
+          git clone https://github.com/emscripten-core/emsdk.git /home/runner/emsdk
+          cd /home/runner/emsdk
+          ./emsdk install latest
+          ./emsdk activate latest
+
+      - name: Setup ccache
+        uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          key: wasm-diag-${{ runner.os }}
+          max-size: 5G
+          restore-keys: |
+            wasm-diag-${{ runner.os }}-
+
+      - name: Configure ccache for Emscripten
+        run: |
+          ccache --set-config=compiler_check=content
+          ccache --set-config=hash_dir=false
+          ccache --set-config=base_dir=${{ github.workspace }}
+          ccache --zero-stats
+
+      - name: Build test targets
+        env:
+          CMAKE_C_COMPILER_LAUNCHER: ccache
+          CMAKE_CXX_COMPILER_LAUNCHER: ccache
+        run: |
+          source /home/runner/emsdk/emsdk_env.sh
+          emcc -v 2>&1 | head -1
+          mkdir -p build/wasm && cd build/wasm
+          emcmake cmake -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_WASM=TRUE -DBUILD_BENCHMARK=FALSE -DBUILD_TESTS=TRUE -DBUILD_SHELL=FALSE ../..
+          cmake --build . --config Release -j 4 --target api_test transaction_test e2e_test
+          ccache -s
+
+      - name: Run A (pool 8, exhaustion warnings)
+        continue-on-error: true
+        env:
+          LBUG_WASM_POOL: "8"
+        run: |
+          ctest --test-dir build/wasm/test/ -V -j 4 --timeout 300 -R "$(cat .github/wasm-diag-tests.txt)" > runA.log 2>&1 || true
+          grep -E 'tests passed|tests failed|Timeout|\*\*\*Failed|thread pool is exhausted' runA.log | sort | uniq -c | sort -rn | head -80
+
+      - name: Run B (pool 64)
+        continue-on-error: true
+        env:
+          LBUG_WASM_POOL: "64"
+        run: |
+          ctest --test-dir build/wasm/test/ -V -j 4 --timeout 300 -R "$(cat .github/wasm-diag-tests.txt)" > runB.log 2>&1 || true
+          grep -E 'tests passed|tests failed|Timeout|\*\*\*Failed|thread pool is exhausted' runB.log | sort | uniq -c | sort -rn | head -80
+
+      - name: Run C (pool 64, one test at a time, timing-sensitive tests)
+        continue-on-error: true
+        env:
+          LBUG_WASM_POOL: "64"
+        run: |
+          ctest --test-dir build/wasm/test/ -V -j 1 --timeout 300 -R 'CheckpointShadowWindowTest\.(PrimaryKeyLookupsLoopingAcrossCheckpoint|PrimaryKeyVisibilityCheckWaitsForNodeGroupLock)$|PostCommitCheckpointFailureTest\.ConcurrentCopiesDoNotWaitForEachOther$' > runC.log 2>&1 || true
+          grep -E 'tests passed|tests failed|Timeout|\*\*\*Failed|Passed' runC.log | head -20
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: wasm-diag-logs
+          path: run*.log
