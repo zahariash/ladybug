@@ -321,6 +321,9 @@ void Planner::planOptionalMatch(const QueryGraphCollection& queryGraphCollection
     const expression_vector& predicates, std::shared_ptr<Expression> mark,
     std::shared_ptr<Expression> matchedFlag, LogicalPlan& leftPlan,
     std::shared_ptr<BoundJoinHintNode> hint) {
+    if (!leftPlan.isEmpty()) {
+        appendUnwoundNodeProperties(queryGraphCollection, leftPlan);
+    }
     expression_vector legPredicates = predicates;
     auto decision = CorrelatedOptionalLegDecision::forClause(CorrelatedClause::OPTIONAL_MATCH,
         mark != nullptr /* isMergeCheck */, hint != nullptr);
@@ -336,9 +339,6 @@ void Planner::planOptionalMatch(const QueryGraphCollection& queryGraphCollection
         correlatedExprs =
             getCorrelatedExprs(queryGraphCollection, legPredicates, leftPlan.getSchema());
     }
-    // A matched flag belongs to a path over a node bound before the clause, so the leg is
-    // correlated on that node.
-    DASSERT(matchedFlag == nullptr || !correlatedExprs.empty());
     auto info = QueryGraphPlanningInfo();
     info.hint = hint;
     if (leftPlan.isEmpty()) {
@@ -353,6 +353,9 @@ void Planner::planOptionalMatch(const QueryGraphCollection& queryGraphCollection
         // Plan uncorrelated subquery (think of this as a CTE)
         info.predicates = legPredicates;
         auto rightPlan = planQueryGraphCollection(queryGraphCollection, info);
+        if (matchedFlag != nullptr) {
+            appendMatchedFlag(matchedFlag, rightPlan);
+        }
         appendUncorrelatedLegJoin(AccumulateType::OPTIONAL_, std::move(mark), rightPlan, leftPlan);
         return;
     }
@@ -376,6 +379,7 @@ void Planner::appendMatchedFlag(const std::shared_ptr<Expression>& matchedFlag, 
 void Planner::planRegularMatch(const QueryGraphCollection& queryGraphCollection,
     const expression_vector& predicates, LogicalPlan& leftPlan,
     std::shared_ptr<BoundJoinHintNode> hint) {
+    appendUnwoundNodeProperties(queryGraphCollection, leftPlan);
     // Correlated subqueries and OPTIONAL MATCH use dedicated join planning paths. Extending this
     // lookup to them requires a rewrite that preserves their Mark/Left Join semantics.
     if (tryPlanQueryPrimaryKeyLookup(queryGraphCollection, predicates, leftPlan)) {
@@ -467,6 +471,10 @@ static CorrelatedClause getCorrelatedClause(SubqueryType subqueryType) {
 void Planner::planSubquery(const std::shared_ptr<Expression>& expression, LogicalPlan& outerPlan) {
     DASSERT(expression->expressionType == ExpressionType::SUBQUERY);
     auto subquery = expression->ptrCast<SubqueryExpression>();
+    auto propertyCollector = PropertyExprCollector();
+    propertyCollector.visit(expression);
+    auto readProperties = propertyCollector.getPropertyExprs();
+    appendUnwoundNodeProperties(*subquery->getQueryGraphCollection(), outerPlan, &readProperties);
     auto correlatedExprs = getDependentExprs(expression, *outerPlan.getSchema());
     auto predicates = subquery->getPredicatesSplitOnAnd();
     if (correlatedExprs.empty()) {

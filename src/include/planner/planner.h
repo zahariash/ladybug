@@ -253,6 +253,8 @@ public:
     // from the leg, plans the inner side of the strategy it decides and, for the replay shape
     // (CORRELATED), appends the ACCUMULATE that feeds the replay to outerPlan. The returned leg
     // carries the filled decision.
+    void appendUnwoundNodeProperties(const binder::QueryGraphCollection& queryGraphCollection,
+        LogicalPlan& plan, const binder::expression_vector* readProperties = nullptr);
     CorrelatedLegPlan planCorrelatedLeg(CorrelatedOptionalLegDecision decision,
         const binder::QueryGraphCollection& queryGraphCollection,
         const binder::expression_vector& predicates,
@@ -539,6 +541,7 @@ public:
 private:
     main::ClientContext* clientContext;
     PropertyExprCollection propertyExprCollection;
+    binder::expression_set unwoundNodeIDs;
     CardinalityEstimator cardinalityEstimator;
     JoinOrderEnumeratorContext context;
     const QueryGraphPlanningInfo* currentQueryGraphPlanningInfo = nullptr;
