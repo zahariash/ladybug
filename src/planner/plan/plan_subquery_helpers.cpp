@@ -2,6 +2,7 @@
 
 #include "binder/expression/property_expression.h"
 #include "binder/expression/scalar_function_expression.h"
+#include "binder/expression_visitor.h"
 #include "function/list/vector_list_functions.h"
 #include "planner/operator/factorization/flatten_resolver.h"
 #include "planner/operator/operator_properties.h"
@@ -51,7 +52,7 @@ bool containsRef(const std::shared_ptr<Expression>& expr, const std::string& uni
     if (expr->getUniqueName() == uniqueName) {
         return true;
     }
-    for (auto& child : expr->getChildren()) {
+    for (auto& child : ExpressionChildrenCollector::collectChildren(*expr)) {
         if (containsRef(child, uniqueName)) {
             return true;
         }
@@ -64,7 +65,7 @@ bool containsSubqueryOrLambda(const std::shared_ptr<Expression>& expr) {
         expr->expressionType == ExpressionType::LAMBDA) {
         return true;
     }
-    for (auto& child : expr->getChildren()) {
+    for (auto& child : ExpressionChildrenCollector::collectChildren(*expr)) {
         if (containsSubqueryOrLambda(child)) {
             return true;
         }

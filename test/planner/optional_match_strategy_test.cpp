@@ -149,6 +149,78 @@ TEST_F(OptionalMatchStrategyTest, CollectMembershipUnnestFires) {
         hasOp(root->getLastOperator().get(), planner::LogicalOperatorType::EXPRESSIONS_SCAN));
 }
 
+TEST_F(OptionalMatchStrategyTest, CollectMembershipNeedsAggregationThatHidesPadding) {
+    // The rewritten leg pads a NULL row for every unmatched element, so it fires only when the
+    // clause's rows go straight into an aggregation that groups by outer values and aggregates
+    // leg values.
+    const std::string prefix =
+        "MATCH (p:person)-[:knows]->(f:person) WITH p, COLLECT(f) AS friends "
+        "OPTIONAL MATCH (a:person)-[:knows]->(b:person) WHERE b IN friends ";
+    for (const std::string tail : {"WITH p, COUNT(b) AS n RETURN p.ID, n ORDER BY n DESC",
+             "RETURN COLLECT(DISTINCT b.fName)"}) {
+        EXPECT_TRUE(hasCollectUnwind(getRoot(prefix + tail)->getLastOperator().get())) << tail;
+    }
+    for (const std::string tail : {"RETURN p.ID, b.ID", "RETURN p.ID, COUNT(*)",
+             "RETURN p.ID, SUM(p.age)", "RETURN p.ID, COUNT(p)", "RETURN b.ID, COUNT(a)",
+             "RETURN p.ID, SIZE(friends), COUNT(a)",
+             "RETURN p.ID, CASE WHEN b IS NULL THEN 0 ELSE 1 END, COUNT(a)",
+             "RETURN p.ID, CASE WHEN p.ID > 0 THEN COUNT(*) ELSE -1 END", "RETURN b, COUNT(a)",
+             "WITH p, RANDOM() AS r, COUNT(b) AS n RETURN p.ID, n",
+             "RETURN p.ID, EXISTS { MATCH (p)-[:knows]->() } AS e, COUNT(b)",
+             "RETURN p.ID, LIST_TRANSFORM([1], x -> x + 1) AS l, COUNT(b)",
+             "AND a IN friends RETURN p.ID, COUNT(b)",
+             "MATCH (p)-[:knows]->(c:person) RETURN p.ID, COUNT(a)"}) {
+        EXPECT_FALSE(hasCollectUnwind(getRoot(prefix + tail)->getLastOperator().get())) << tail;
+    }
+    // The collected node is also the group key, so it is still in scope.
+    auto root = getRoot("MATCH (p:person) WITH p, COLLECT(p) AS s "
+                        "OPTIONAL MATCH (x:person) WHERE x IN s RETURN p.ID, COUNT(x)");
+    EXPECT_FALSE(hasCollectUnwind(root->getLastOperator().get()));
+    // The clause's matched flag is NULL on padding rows, and so is a path over it.
+    root = getRoot("MATCH (p:person)-[:knows]->(f:person) WITH p, COLLECT(f) AS friends "
+                   "OPTIONAL MATCH q = (p), (p)-[:knows]->(b:person) WHERE b IN friends "
+                   "RETURN p.ID, q IS NULL, COUNT(b)");
+    EXPECT_FALSE(hasCollectUnwind(root->getLastOperator().get()));
+    // An aggregate of a relationship the clause binds, and one nested in a function.
+    root = getRoot("MATCH (p:person)-[:knows]->(f:person) WITH p, COLLECT(f) AS friends "
+                   "OPTIONAL MATCH (p)-[e:knows]->(b:person) WHERE b IN friends "
+                   "RETURN p.ID, COUNT(e), SIZE(COLLECT(b))");
+    EXPECT_TRUE(hasCollectUnwind(root->getLastOperator().get()));
+    // Other columns of the outer row ride through the rewrite's DISTINCT.
+    for (const std::string query :
+        {"MATCH (p:person)-[:knows]->(f:person) WITH p, COLLECT(f) AS friends, COUNT(*) AS m "
+         "OPTIONAL MATCH (a:person)-[:knows]->(b:person) WHERE b IN friends "
+         "WITH p, m, COUNT(b) AS n RETURN p.ID, m, n",
+            "MATCH (p:person)-[:knows]->(f:person) WITH p, COLLECT(f) AS friends "
+            "WITH p, friends, RANDOM() AS r "
+            "OPTIONAL MATCH (a:person)-[:knows]->(b:person) WHERE b IN friends "
+            "WITH p, r, COUNT(b) AS n RETURN p.ID, n"}) {
+        EXPECT_TRUE(hasCollectUnwind(getRoot(query)->getLastOperator().get())) << query;
+    }
+}
+
+TEST_F(OptionalMatchStrategyTest, PropertySeededChainSkippedWhenListReadLater) {
+    // The PK-seeded chain drops the list from scope.
+    const std::string prefix = "MATCH (p:person)-[:knows]->(f:person) WITH p, COLLECT(f.ID) AS ids "
+                               "MATCH (x:person)-[:knows]->(c:person) WHERE c.ID IN ids ";
+    EXPECT_TRUE(
+        hasCollectUnwind(getRoot(prefix + "RETURN p.ID, x.ID, c.ID")->getLastOperator().get()));
+    // Other columns of the outer row ride through the rewrite's DISTINCT.
+    for (const std::string query :
+        {"MATCH (p:person)-[:knows]->(f:person) WITH p, COLLECT(f.ID) AS ids, COUNT(*) AS m "
+         "MATCH (x:person)-[:knows]->(c:person) WHERE c.ID IN ids RETURN p.ID, m, c.ID",
+            "MATCH (p:person)-[:knows]->(f:person) WITH p, COLLECT(f.ID) AS ids "
+            "WITH p, ids, RANDOM() AS r MATCH (x:person)-[:knows]->(c:person) WHERE c.ID IN ids "
+            "WITH p, r, COUNT(c) AS n RETURN p.ID, n"}) {
+        EXPECT_TRUE(hasCollectUnwind(getRoot(query)->getLastOperator().get())) << query;
+    }
+    for (const std::string tail :
+        {"RETURN p.ID, SIZE(ids), c.ID", "RETURN p.ID, c.ID ORDER BY SIZE(ids)",
+            "RETURN p.ID, c.ID, LIST_TRANSFORM([1], q -> SIZE(ids)) AS l"}) {
+        EXPECT_FALSE(hasCollectUnwind(getRoot(prefix + tail)->getLastOperator().get())) << tail;
+    }
+}
+
 TEST_F(OptionalMatchStrategyTest, CollectMembershipSkippedAfterLeftJoin) {
     // The collect subtree is nullable (LEFT join below the aggregate), so the rewrite
     // must not fire: no UNWIND over the list, leg stays correlated.

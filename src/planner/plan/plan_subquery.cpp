@@ -320,7 +320,7 @@ void Planner::appendCorrelatedLegJoin(CorrelatedLegPlan& leg, std::shared_ptr<Ex
 void Planner::planOptionalMatch(const QueryGraphCollection& queryGraphCollection,
     const expression_vector& predicates, std::shared_ptr<Expression> mark,
     std::shared_ptr<Expression> matchedFlag, LogicalPlan& leftPlan,
-    std::shared_ptr<BoundJoinHintNode> hint) {
+    std::shared_ptr<BoundJoinHintNode> hint, const BoundProjectionBody* nextProjection) {
     expression_vector legPredicates = predicates;
     auto decision = CorrelatedOptionalLegDecision::forClause(CorrelatedClause::OPTIONAL_MATCH,
         mark != nullptr /* isMergeCheck */, hint != nullptr);
@@ -329,7 +329,7 @@ void Planner::planOptionalMatch(const QueryGraphCollection& queryGraphCollection
     if (!leftPlan.isEmpty() && !decision.legacyPath) {
         // Unnest COLLECT-then-IN into (group key, element) rows before anything else;
         // on success legPredicates holds equalities and leftPlan carries element rows.
-        tryUnnestCollectMembership(queryGraphCollection, legPredicates, leftPlan);
+        tryUnnestCollectMembership(queryGraphCollection, legPredicates, nextProjection, leftPlan);
     }
     expression_vector correlatedExprs;
     if (!leftPlan.isEmpty()) {
@@ -375,7 +375,7 @@ void Planner::appendMatchedFlag(const std::shared_ptr<Expression>& matchedFlag, 
 
 void Planner::planRegularMatch(const QueryGraphCollection& queryGraphCollection,
     const expression_vector& predicates, LogicalPlan& leftPlan,
-    std::shared_ptr<BoundJoinHintNode> hint) {
+    std::shared_ptr<BoundJoinHintNode> hint, const BoundProjectionBody* nextProjection) {
     // Correlated subqueries and OPTIONAL MATCH use dedicated join planning paths. Extending this
     // lookup to them requires a rewrite that preserves their Mark/Left Join semantics.
     if (tryPlanQueryPrimaryKeyLookup(queryGraphCollection, predicates, leftPlan)) {
@@ -383,7 +383,7 @@ void Planner::planRegularMatch(const QueryGraphCollection& queryGraphCollection,
     }
     // Property collect-membership with a PK-seeded chain (e.g. Q12's tag.ID IN tags):
     // consumes the whole leg when applicable.
-    if (tryPlanPropertySeededChain(queryGraphCollection, predicates, leftPlan)) {
+    if (tryPlanPropertySeededChain(queryGraphCollection, predicates, nextProjection, leftPlan)) {
         return;
     }
     // Scalar-seeded chain for correlated PK equalities (e.g. Q6's t.ID = knownTagId).

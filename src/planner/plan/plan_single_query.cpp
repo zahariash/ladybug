@@ -21,6 +21,17 @@ static bool hasLimitFrom(const NormalizedSingleQuery& singleQuery, idx_t partIdx
     return false;
 }
 
+// The projection body that reads the rows of reading clause `clauseIdx` with no other clause in
+// between, or nullptr.
+static const BoundProjectionBody* getNextProjection(const NormalizedQueryPart& queryPart,
+    idx_t clauseIdx) {
+    if (clauseIdx + 1 < queryPart.getNumReadingClause() || queryPart.hasUpdatingClause() ||
+        !queryPart.hasProjectionBody()) {
+        return nullptr;
+    }
+    return queryPart.getProjectionBody();
+}
+
 // Note: we cannot append ResultCollector for plans enumerated for single query before there could
 // be a UNION on top which requires further flatten. So we delay ResultCollector appending to
 // enumerate regular query level.
@@ -55,7 +66,7 @@ void Planner::planQueryPart(const NormalizedQueryPart& queryPart, bool limitFoll
     }
     // plan read
     for (auto i = 0u; i < queryPart.getNumReadingClause(); i++) {
-        planReadingClause(*queryPart.getReadingClause(i), plan);
+        planReadingClause(*queryPart.getReadingClause(i), getNextProjection(queryPart, i), plan);
     }
     // plan update
     for (auto i = 0u; i < queryPart.getNumUpdatingClause(); ++i) {
