@@ -54,32 +54,36 @@ jobs:
           cmake --build . --config Release -j 4 --target api_test transaction_test e2e_test
           ccache -s
 
-      - name: Run A (pool 8, exhaustion warnings)
+      - name: Stack dumps of hung tests (pool 8)
+        continue-on-error: true
+        env:
+          LBUG_WASM_POOL: "8"
+        run: bash .github/wasm-diag-dump.sh
+
+      - name: Build test targets with PROXY_TO_PTHREAD
+        env:
+          CMAKE_C_COMPILER_LAUNCHER: ccache
+          CMAKE_CXX_COMPILER_LAUNCHER: ccache
+          LBUG_WASM_PROXY: "1"
+        run: |
+          source /home/runner/emsdk/emsdk_env.sh
+          mkdir -p build/wasm-proxy && cd build/wasm-proxy
+          emcmake cmake -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_WASM=TRUE -DBUILD_BENCHMARK=FALSE -DBUILD_TESTS=TRUE -DBUILD_SHELL=FALSE ../..
+          cmake --build . --config Release -j 4 --target api_test transaction_test e2e_test
+          ccache -s
+
+      - name: Run P (PROXY_TO_PTHREAD, pool 8)
         continue-on-error: true
         env:
           LBUG_WASM_POOL: "8"
         run: |
-          ctest --test-dir build/wasm/test/ -V -j 4 --timeout 300 -R "$(cat .github/wasm-diag-tests.txt)" > runA.log 2>&1 || true
-          grep -E 'tests passed|tests failed|Timeout|\*\*\*Failed|thread pool is exhausted' runA.log | sort | uniq -c | sort -rn | head -80
-
-      - name: Run B (pool 64)
-        continue-on-error: true
-        env:
-          LBUG_WASM_POOL: "64"
-        run: |
-          ctest --test-dir build/wasm/test/ -V -j 4 --timeout 300 -R "$(cat .github/wasm-diag-tests.txt)" > runB.log 2>&1 || true
-          grep -E 'tests passed|tests failed|Timeout|\*\*\*Failed|thread pool is exhausted' runB.log | sort | uniq -c | sort -rn | head -80
-
-      - name: Run C (pool 64, one test at a time, timing-sensitive tests)
-        continue-on-error: true
-        env:
-          LBUG_WASM_POOL: "64"
-        run: |
-          ctest --test-dir build/wasm/test/ -V -j 1 --timeout 300 -R 'CheckpointShadowWindowTest\.(PrimaryKeyLookupsLoopingAcrossCheckpoint|PrimaryKeyVisibilityCheckWaitsForNodeGroupLock)$|PostCommitCheckpointFailureTest\.ConcurrentCopiesDoNotWaitForEachOther$' > runC.log 2>&1 || true
-          grep -E 'tests passed|tests failed|Timeout|\*\*\*Failed|Passed' runC.log | head -20
+          ctest --test-dir build/wasm-proxy/test/ -V -j 4 --timeout 300 -R "$(cat .github/wasm-diag-tests.txt)" > runP.log 2>&1 || true
+          grep -E 'tests passed|tests failed|Timeout|\*\*\*Failed' runP.log | sort | uniq -c | sort -rn | head -80
 
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: wasm-diag-logs
-          path: run*.log
+          path: |
+            run*.log
+            dumps/
