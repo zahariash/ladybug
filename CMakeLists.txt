@@ -269,6 +269,11 @@ if(${BUILD_WASM})
         # which is required for test discovery and test file scanning.
         add_link_options(-sINITIAL_MEMORY=3892MB)
         add_link_options(-sNODERAWFS=1)
+        if(NOT __SINGLE_THREADED__)
+            # Run main() on a pthread: tests block in joins and waits, and blocking the main JS
+            # thread stalls the pthreads that depend on it.
+            add_link_options(-sPROXY_TO_PTHREAD -sEXIT_RUNTIME=1)
+        endif()
     elseif(WASM_NODEFS)
         add_link_options(-sNODERAWFS=1)
         add_link_options(-sALLOW_MEMORY_GROWTH=1)
