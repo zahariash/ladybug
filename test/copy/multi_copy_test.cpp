@@ -37,7 +37,7 @@ public:
         std::filesystem::create_directories(tempDir);
         std::ofstream file(filePath);
         for (size_t i = 0; i < values; i++) {
-            file << (totalTuples + i) << std::endl;
+            file << (totalTuples + i) << '\n';
         }
         file.close();
         totalTuples += values;
