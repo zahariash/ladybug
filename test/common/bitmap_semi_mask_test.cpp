@@ -114,6 +114,7 @@ TEST(BitmapSemiMaskTest, Handles64BitOverflowOffsets) {
         (offset_vec_t{0, 5, UNCOMMITTED_BASE, UNCOMMITTED_BASE + 7}));
 }
 
+#ifndef __SINGLE_THREADED__
 TEST(BitmapSemiMaskTest, ThreadsMaskOverlappingNodes) {
     constexpr uint64_t NUM_THREADS = 8;
     constexpr offset_t NUM_OFFSETS = 200000;
@@ -149,6 +150,7 @@ TEST(BitmapSemiMaskTest, ThreadsMaskOverlappingNodes) {
         ASSERT_FALSE(mask.isMasked(NUM_OFFSETS));
     }
 }
+#endif
 
 TEST(BitmapSemiMaskTest, ShareBitsOfReplacesTheNodes) {
     BitmapSemiMask first{MAX_OFFSET};
