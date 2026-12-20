@@ -15,6 +15,7 @@
 #include "function/table/bind_data.h"
 #include "function/table/simple_table_function.h"
 #include "main/database_manager.h"
+#include "main/db_config.h"
 #include "storage/partition_storage_registry.h"
 #include "storage/storage_manager.h"
 #include "storage/table/node_table.h"
@@ -390,4 +391,52 @@ TEST_F(PartitionRoutingTest, MixedLocalRemoteScanRejected) {
     auto result2 = conn->query("MATCH (n:MP) RETURN n.id ORDER BY n.id;");
     ASSERT_TRUE(result2->isSuccess()) << result2->toString();
     ASSERT_EQ(result2->getNumTuples(), 2u);
+}
+
+TEST(InMemoryChildStorageTest, OnlyPathsStartingWithMemoryAreInMemory) {
+    EXPECT_TRUE(DBConfig::isDBPathInMemory(""));
+    EXPECT_TRUE(DBConfig::isDBPathInMemory(":memory:"));
+    EXPECT_TRUE(DBConfig::isDBPathInMemory(DBConfig::getInMemoryChildPath("g")));
+    EXPECT_FALSE(DBConfig::isDBPathInMemory("db/:memory:g"));
+}
+
+TEST(InMemoryChildStorageTest, GraphsAndPartitionsStayInMemory) {
+    Database database(":memory:");
+    Connection conn(&database);
+    ASSERT_TRUE(conn.query("CREATE NODE TABLE HP (id INT64 PRIMARY KEY) "
+                           "PARTITION BY HASH(id) PARTITIONS 2;")
+                    ->isSuccess());
+    ASSERT_TRUE(conn.query("UNWIND range(1, 4) AS i CREATE (:HP {id: i});")->isSuccess());
+    ASSERT_TRUE(conn.query("CREATE GRAPH g;")->isSuccess());
+    auto* context = conn.getClientContext();
+    auto managers = PartitionStorageRegistry::Get(context)->getAllManagers();
+    ASSERT_FALSE(managers.empty());
+    for (auto* manager : managers) {
+        EXPECT_TRUE(manager->isInMemory());
+    }
+    auto* graphCatalog = DatabaseManager::Get(*context)->getGraphCatalog("g");
+    ASSERT_NE(graphCatalog, nullptr);
+    EXPECT_TRUE(graphCatalog->getStorageManager()->isInMemory());
+    ASSERT_TRUE(conn.query("USE GRAPH g;")->isSuccess());
+    auto version = conn.query("CALL storage_version() RETURN *;");
+    ASSERT_TRUE(version->isSuccess()) << version->getErrorMessage();
+    ASSERT_TRUE(conn.query("USE GRAPH main;")->isSuccess());
+    auto drop = conn.query("DROP GRAPH g;");
+    ASSERT_TRUE(drop->isSuccess()) << drop->getErrorMessage();
+}
+
+TEST(InMemoryChildStorageTest, RollbackDropsNewPartition) {
+    Database database(":memory:");
+    Connection conn(&database);
+    ASSERT_TRUE(conn.query("CREATE NODE TABLE LP (id INT64 PRIMARY KEY, k STRING) "
+                           "PARTITION BY LIST(k);")
+                    ->isSuccess());
+    ASSERT_TRUE(conn.query("CREATE (:LP {id: 1, k: 'a'});")->isSuccess());
+    ASSERT_TRUE(conn.query("BEGIN TRANSACTION;")->isSuccess());
+    ASSERT_TRUE(conn.query("CREATE (:LP {id: 2, k: 'b'});")->isSuccess());
+    auto rollback = conn.query("ROLLBACK;");
+    ASSERT_TRUE(rollback->isSuccess()) << rollback->getErrorMessage();
+    auto count = conn.query("MATCH (n:LP) RETURN count(*);");
+    ASSERT_TRUE(count->isSuccess()) << count->getErrorMessage();
+    EXPECT_EQ(count->getNext()->getValue(0)->getValue<int64_t>(), 1);
 }
