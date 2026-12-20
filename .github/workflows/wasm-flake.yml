@@ -1,0 +1,73 @@
+name: wasm flake diag
+
+on:
+  push:
+    branches: [tmp/wasm-flake-diag]
+  workflow_dispatch:
+
+jobs:
+  wasm-flake:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Update submodules
+        run: git submodule update --init --recursive tools/wasm dataset extension
+
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build ccache
+
+      - name: Setup Emscripten
+        run: |
+          git clone https://github.com/emscripten-core/emsdk.git /home/runner/emsdk
+          cd /home/runner/emsdk
+          ./emsdk install latest
+          ./emsdk activate latest
+
+      - name: Setup ccache
+        uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          key: wasm-diag-${{ runner.os }}
+          max-size: 5G
+          restore-keys: |
+            wasm-diag-${{ runner.os }}-
+
+      - name: Configure ccache for Emscripten
+        run: |
+          ccache --set-config=compiler_check=content
+          ccache --set-config=hash_dir=false
+          ccache --set-config=base_dir=${{ github.workspace }}
+          ccache --zero-stats
+
+      - name: Build rel_tests
+        env:
+          CMAKE_C_COMPILER_LAUNCHER: ccache
+          CMAKE_CXX_COMPILER_LAUNCHER: ccache
+        run: |
+          source /home/runner/emsdk/emsdk_env.sh
+          emcc -v 2>&1 | head -1
+          mkdir -p build/wasm && cd build/wasm
+          emcmake cmake -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_WASM=TRUE -DBUILD_BENCHMARK=FALSE -DBUILD_TESTS=TRUE -DBUILD_SHELL=FALSE ../..
+          cmake --build . --config Release -j 4 --target rel_tests
+          ccache -s
+
+      - name: NodeScans in memory, 8 processes x 40
+        continue-on-error: true
+        run: bash .github/wasm-flake-run.sh inmem-node true 'TableColumnsConcurrencyTest.NodeScansStartWhileAddColumnGrowsColumns' 8 40
+
+      - name: All column race tests in memory, 8 processes x 15
+        continue-on-error: true
+        run: bash .github/wasm-flake-run.sh inmem-all true 'TableColumnsConcurrencyTest.*' 8 15
+
+      - name: NodeScans on disk, 8 processes x 40
+        continue-on-error: true
+        run: bash .github/wasm-flake-run.sh disk-node false 'TableColumnsConcurrencyTest.NodeScansStartWhileAddColumnGrowsColumns' 8 40
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: wasm-flake-logs
+          path: flake/

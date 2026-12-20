@@ -274,6 +274,7 @@ if(${BUILD_WASM})
             # thread stalls the pthreads that depend on it.
             add_link_options(-sPROXY_TO_PTHREAD -sEXIT_RUNTIME=1)
         endif()
+        add_link_options(--profiling-funcs)
     elseif(WASM_NODEFS)
         add_link_options(-sNODERAWFS=1)
         add_link_options(-sALLOW_MEMORY_GROWTH=1)
