@@ -119,6 +119,9 @@ TEST_F(DiskArrayCollectionTest, RejectsCorruptedHeaderPageChain) {
 }
 
 TEST_F(DiskArrayCollectionTest, RejectsDiskArrayIndexOutsideHeaderCount) {
+    if (inMemMode) {
+        GTEST_SKIP();
+    }
     const auto headerPage = allocateHeaderPage();
     writeHeaderPage(headerPage, INVALID_PAGE_IDX, 0);
     auto* storageManager = getStorageManager(*database);
