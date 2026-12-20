@@ -44,15 +44,6 @@
 ---- 1
 9|y
 
--STATEMENT COPY (UNWIND [[11, 12], [13, 14]] AS p RETURN p[1] AS s, p[2] AS d)
-           TO "${DATABASE_PATH}/pairs.csv" (header=true);
----- ok
--STATEMENT LOAD FROM "${DATABASE_PATH}/pairs.csv" (header=true)
-           MATCH (a:N {id: s}), (b:N {id: d}) RETURN a.id, b.id;
----- 2
-11|12
-13|14
-
 # Nodes created earlier in the statement, also by later rows, are found.
 -STATEMENT UNWIND range(0, 4999) AS i CREATE (:N {id: 100000 + i})
            WITH i MATCH (a:N {id: 100000 + i}), (b:N {id: 104999 - i}) RETURN count(*);
@@ -107,6 +98,22 @@
            MATCH (a:N {id: l}) MERGE (:N {id: m}) RETURN count(*);
 ---- 1
 1
+
+-CASE Issue1349PrimaryKeyLookupPerNodeFromFile
+-SKIP_IN_MEM
+
+-STATEMENT CREATE NODE TABLE N(id INT64, v INT64, PRIMARY KEY(id));
+---- ok
+-STATEMENT COPY N FROM (UNWIND range(0, 65535) AS i RETURN i, i % 7);
+---- ok
+-STATEMENT COPY (UNWIND [[11, 12], [13, 14]] AS p RETURN p[1] AS s, p[2] AS d)
+           TO "${DATABASE_PATH}/pairs.csv" (header=true);
+---- ok
+-STATEMENT LOAD FROM "${DATABASE_PATH}/pairs.csv" (header=true)
+           MATCH (a:N {id: s}), (b:N {id: d}) RETURN a.id, b.id;
+---- 2
+11|12
+13|14
 
 -CASE Issue1349LookupBeforeMergeOnBuildSide
 # The lookup of b starts on a hash join's build side. The optimizer drops the join's probe side, a
