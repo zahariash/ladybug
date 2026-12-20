@@ -1,0 +1,11 @@
+name: wasm nightly verify
+
+on:
+  push:
+    branches: [tmp/wasm-nightly-verify]
+
+jobs:
+  wasm:
+    uses: ./.github/workflows/wasm-workflow.yml
+    with:
+      isNightly: true
