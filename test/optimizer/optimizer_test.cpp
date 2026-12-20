@@ -798,6 +798,9 @@ TEST_F(OptimizerTest, IndexScanCostGuard) {
             EXPECT_EQ(planner::LogicalPlanUtil::encodeJoin(*cached->logicalPlan), expectedPlan);
         }
     }
+    if (inMemMode) {
+        return;
+    }
     // After a reopen the indexes are read from disk, where keys are counted from the stored leaves.
     ASSERT_TRUE(conn->query("CHECKPOINT;")->isSuccess());
     createDBAndConn();
@@ -876,6 +879,9 @@ TEST_F(OptimizerTest, IndexScanCostGuardPrimaryKeyRange) {
     ASSERT_STREQ(plan("r.id < 100").c_str(), "Filter()S(r)");
     ASSERT_TRUE(conn->query("ROLLBACK;")->isSuccess());
     ASSERT_STREQ(plan("r.id < 100").c_str(), "IndexScan(r)");
+    if (inMemMode) {
+        return;
+    }
     // After a reopen the index is read from disk, where ranges are counted from the stored leaves.
     ASSERT_TRUE(conn->query("CHECKPOINT;")->isSuccess());
     createDBAndConn();
