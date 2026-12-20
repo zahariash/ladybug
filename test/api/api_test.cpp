@@ -475,6 +475,9 @@ TEST_F(ApiTest, InMemoryHashIndexGraphInheritsSettingAndBufferPoolAccounted) {
 }
 
 TEST_F(ApiTest, InMemoryHashIndexFallsBackGracefullyUnderSmallBufferPool) {
+    if (inMemMode) {
+        GTEST_SKIP();
+    }
     SystemConfig smallCfg;
     smallCfg.bufferPoolSize = 16 * 1024 * 1024;
     smallCfg.maxNumThreads = 2;

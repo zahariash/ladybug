@@ -334,6 +334,8 @@ KF|1|2|2000|3000000
 -STATEMENT CHECKPOINT;
 ---- ok
 -RELOADDB
+-STATEMENT USE GRAPH main;
+---- ok
 -STATEMENT BEGIN TRANSACTION;
 ---- ok
 -STATEMENT MATCH (:P {id: 0})-[r:K]->(b:P) WHERE b.id <= 200 SET r.v = r.v + 100000;
@@ -385,6 +387,8 @@ True|200|1|200|20020100
 -STATEMENT CHECKPOINT;
 ---- ok
 -RELOADDB
+-STATEMENT USE GRAPH main;
+---- ok
 -STATEMENT CALL force_checkpoint_on_close=false;
 ---- ok
 -STATEMENT CALL auto_checkpoint=false;

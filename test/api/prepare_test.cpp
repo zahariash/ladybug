@@ -1741,6 +1741,9 @@ static std::unordered_map<std::string, std::unique_ptr<Value>> paramMap(const st
 }
 
 TEST_F(ApiTest, PreparedNodeScanAfterCheckpointRenumbersColumns) {
+    if (inMemMode) {
+        GTEST_SKIP();
+    }
     // CHECKPOINT vacuums the dropped column, so score moves from column 2 to column 1.
     ASSERT_TRUE(conn->query("CREATE NODE TABLE P1220(id INT64 PRIMARY KEY)")->isSuccess());
     ASSERT_TRUE(conn->query("ALTER TABLE P1220 ADD tmp INT64")->isSuccess());
