@@ -333,6 +333,7 @@ TEST_F(ApiTest, InMemoryHashIndexOneTwoHopAndMVCC) {
     ASSERT_TRUE(readerConn->query("COMMIT;")->isSuccess());
 }
 
+#ifndef __SINGLE_THREADED__
 TEST_F(ApiTest, InMemoryHashIndexConcurrentInsertThenLookup) {
     ASSERT_TRUE(conn->query("CALL enable_default_hash_index=false;")->isSuccess());
     ASSERT_TRUE(
@@ -379,6 +380,7 @@ TEST_F(ApiTest, InMemoryHashIndexConcurrentInsertThenLookup) {
     ASSERT_TRUE(counts->isSuccess());
     ASSERT_EQ(TestHelper::convertResultToString(*counts), std::vector<std::string>{"True"});
 }
+#endif
 
 TEST_F(ApiTest, InMemoryHashIndexSeesOwnUncommittedCopy) {
     ASSERT_TRUE(conn->query("CALL enable_default_hash_index=false;")->isSuccess());

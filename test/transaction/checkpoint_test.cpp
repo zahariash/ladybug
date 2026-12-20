@@ -1240,6 +1240,7 @@ TEST_F(PostCommitCheckpointFailureTest, AutoCheckpointSkipsOpenWriter) {
     checkNodes(4);
 }
 
+#ifndef __SINGLE_THREADED__
 TEST_F(PostCommitCheckpointFailureTest, AutoCheckpointDrainsWritersAfterDeferralExpires) {
     if (inMemMode) {
         GTEST_SKIP();
@@ -1268,6 +1269,7 @@ TEST_F(PostCommitCheckpointFailureTest, AutoCheckpointDrainsWritersAfterDeferral
     createDBAndConn();
     checkNodes(3);
 }
+#endif
 
 TEST_F(PostCommitCheckpointFailureTest, AutoCheckpointRetriesAtWALGrowthLimit) {
     if (inMemMode) {
@@ -1334,6 +1336,7 @@ TEST_F(PostCommitCheckpointFailureTest, PinnedWALDoesNotRepeatDrainForSameBytes)
     checkNodes(2);
 }
 
+#ifndef __SINGLE_THREADED__
 TEST_F(PostCommitCheckpointFailureTest, AutoCheckpointSkipsBusyWriteGate) {
     if (inMemMode) {
         GTEST_SKIP();
@@ -1370,6 +1373,7 @@ TEST_F(PostCommitCheckpointFailureTest, AutoCheckpointSkipsBusyWriteGate) {
     createDBAndConn();
     checkNodes(2);
 }
+#endif
 
 TEST_F(PostCommitCheckpointFailureTest, AutoCheckpointRunsBesideOpenReader) {
     if (inMemMode) {
@@ -1394,6 +1398,7 @@ TEST_F(PostCommitCheckpointFailureTest, AutoCheckpointRunsBesideOpenReader) {
     checkNodes(2);
 }
 
+#ifndef __SINGLE_THREADED__
 // A writer waiting at an explicit checkpoint's gate must let readers and active writers finish.
 TEST_F(PostCommitCheckpointFailureTest, WriterWaitingBehindExplicitCheckpointLetsOthersThrough) {
     if (inMemMode) {
@@ -1484,6 +1489,7 @@ TEST_F(PostCommitCheckpointFailureTest, BusyPublicMutexDoesNotPinCheckpoint) {
     EXPECT_EQ(WAL::Get(*context)->getFileSize(), 0u);
     checkNodes(1);
 }
+#endif
 
 TEST_F(PostCommitCheckpointFailureTest, CopyBesideOpenWriterCommitsNothing) {
     if (inMemMode) {
@@ -1516,6 +1522,7 @@ TEST_F(PostCommitCheckpointFailureTest, CopyBesideOpenWriterCommitsNothing) {
     checkNodes(11);
 }
 
+#ifndef __SINGLE_THREADED__
 TEST_F(PostCommitCheckpointFailureTest, CopyWaitsForOpenWriterToFinish) {
     if (inMemMode) {
         GTEST_SKIP();
@@ -1688,6 +1695,7 @@ TEST_P(ConcurrentCopyRollbackTest, PreservesOtherCopy) {
 INSTANTIATE_TEST_SUITE_P(NodeAndRel, ConcurrentCopyRollbackTest,
     ::testing::Combine(::testing::Bool(), ::testing::Values(0u, 1u, 2u), ::testing::Bool(),
         ::testing::Bool()));
+#endif
 
 // A rollback erases the trailing node groups a COPY appended. A pin taken before the rollback
 // keeps the group alive (and the scan of a cleared group reports no rows), while a lookup by
@@ -4118,6 +4126,7 @@ TEST_F(FlakyCheckpointerTest, CommitSkipsCatalogDroppedLaterInTransaction) {
     ASSERT_EQ(result->getNext()->getValue(0)->getValue<int64_t>(), 0);
 }
 
+#ifndef __SINGLE_THREADED__
 // Parallel evaluators of nextval share one transaction, so catalog-change recording from
 // concurrent threads must be synchronized. Each thread advances the same sequence through
 // the active transaction; every advance must survive commit exactly once.
@@ -4155,6 +4164,7 @@ TEST_F(FlakyCheckpointerTest, ConcurrentNextvalRecordsCatalogChangesWithoutRacin
     ASSERT_EQ(result->getNext()->getValue(0)->getValue<int64_t>(),
         threadCount * callsPerThread + 1);
 }
+#endif
 
 // A transaction's catalog-version bump at commit must land on exactly the catalogs it
 // changed, regardless of which graph is current when the transaction commits.
@@ -4235,6 +4245,7 @@ TEST_F(FlakyCheckpointerTest, DroppedGraphRecordsDoNotBlockRecovery) {
     EXPECT_FALSE(useResult->isSuccess());
 }
 
+#ifndef __SINGLE_THREADED__
 // A commit bumping a graph catalog's version must not touch a catalog that a concurrent
 // DROP GRAPH on another connection destroys mid-commit. The registry lock serializes
 // the commit-time bump against the drop's removal.
@@ -4268,6 +4279,7 @@ TEST_F(FlakyCheckpointerTest, ConcurrentDropGraphDuringCommitKeepsCatalogsAlive)
     ASSERT_TRUE(result->isSuccess()) << result->getErrorMessage();
     ASSERT_EQ(result->getNext()->getValue(0)->getValue<int64_t>(), 1);
 }
+#endif
 
 // A standalone session opened directly on a graph's data file commits into the graph's own
 // WAL. Replaying the main WAL hits owner-tagged records for that graph, which must
@@ -5166,6 +5178,7 @@ TEST_F(FlakyCheckpointerTest, NestedGraphDropInGraphWALDoesNotUnloadOuterGraph) 
         << "the outer graph lost the Pin table's implicit subgraph entry";
 }
 
+#ifndef __SINGLE_THREADED__
 // A staged rel insert into a graph-owned table resolves its owning catalog under the registry
 // lock at commit time. When DROP GRAPH wins the race the commit must fail cleanly with the
 // missing-graph binder error and leave the connection usable; when the commit wins it must
@@ -5229,6 +5242,7 @@ TEST_F(FlakyCheckpointerTest, ConcurrentDropGraphDuringStagedInsertCommitFailsCl
     ASSERT_TRUE(result->isSuccess()) << result->getErrorMessage();
     ASSERT_EQ(result->getNext()->getValue(0)->getValue<int64_t>(), 1);
 }
+#endif
 
 // The deferred graph-WAL flush must replay into the owning graph only: records committed by
 // a standalone session on one graph's file must not appear in a sibling graph's catalog,
@@ -6920,6 +6934,7 @@ protected:
     }
 };
 
+#ifndef __SINGLE_THREADED__
 // Fix #1 – lastTimestamp data race
 // ─────────────────────────────────────────────────────────────────────────────
 // A write transaction committed while the checkpoint drain is waiting for it must be included in
@@ -6979,6 +6994,7 @@ TEST_F(ReviewFixesTest, CheckpointDrainWaitsForInFlightWrite) {
     const auto count = res->getNext()->getValue(0)->getValue<int64_t>();
     ASSERT_EQ(count, N + 1) << "Row committed during the checkpoint drain must survive checkpoint";
 }
+#endif
 
 TEST_F(ReviewFixesTest, CheckpointUsesMatchingCatalogForMainAndDefaultGraph) {
     if (inMemMode || systemConfig->checkpointThreshold == 0) {
