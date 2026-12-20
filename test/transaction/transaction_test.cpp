@@ -1391,6 +1391,9 @@ TEST_F(FailedCommitTest, AbortRecordNamingNoTransactionIsIgnored) {
 }
 
 TEST_F(FailedCommitTest, KeepsCheckpointedRels) {
+    if (inMemMode) {
+        GTEST_SKIP();
+    }
     auto constructBM = [&](const lbug::main::Database& db) {
         auto manager = std::make_unique<FailOnceInCommitBufferManager>(databasePath,
             databasePath + ".tmp", systemConfig->bufferPoolSize, systemConfig->maxDBSize,

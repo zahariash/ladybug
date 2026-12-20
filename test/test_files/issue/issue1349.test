@@ -4,6 +4,7 @@
 --
 
 -CASE Issue1349PrimaryKeyLookupPerNode
+-SKIP_IN_MEM
 # Every node of a MATCH matched by a key from the input row is looked up in the primary-key
 # index (github issue #1349). A plan that combines scans of both tables does not fit this
 # buffer pool.
