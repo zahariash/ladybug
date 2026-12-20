@@ -391,3 +391,22 @@ TEST_F(PartitionRoutingTest, MixedLocalRemoteScanRejected) {
     ASSERT_TRUE(result2->isSuccess()) << result2->toString();
     ASSERT_EQ(result2->getNumTuples(), 2u);
 }
+
+TEST(InMemoryChildStorageTest, GraphsAndPartitionsStayInMemory) {
+    Database database(":memory:");
+    Connection conn(&database);
+    ASSERT_TRUE(conn.query("CREATE NODE TABLE HP (id INT64 PRIMARY KEY) "
+                           "PARTITION BY HASH(id) PARTITIONS 2;")
+                    ->isSuccess());
+    ASSERT_TRUE(conn.query("UNWIND range(1, 4) AS i CREATE (:HP {id: i});")->isSuccess());
+    ASSERT_TRUE(conn.query("CREATE GRAPH g;")->isSuccess());
+    auto* context = conn.getClientContext();
+    auto managers = PartitionStorageRegistry::Get(context)->getAllManagers();
+    ASSERT_FALSE(managers.empty());
+    for (auto* manager : managers) {
+        EXPECT_TRUE(manager->isInMemory());
+    }
+    auto* graphCatalog = DatabaseManager::Get(*context)->getGraphCatalog("g");
+    ASSERT_NE(graphCatalog, nullptr);
+    EXPECT_TRUE(graphCatalog->getStorageManager()->isInMemory());
+}
