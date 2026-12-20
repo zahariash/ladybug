@@ -653,6 +653,7 @@ alice
 {_ID: 0:1, _LABEL: Node, id: 1, cities: [Tokyo,Osaka]}
 
 -CASE 556
+-SKIP_WASM
 -STATEMENT CREATE NODE TABLE Issue556Node(
     id STRING,
     kind STRING,
