@@ -23,7 +23,7 @@ jobs:
       - name: Check if Sunday
         id: check-sunday
         run: |
-          day_of_week=$(date +%u)
+          day_of_week=7
           if [ "$day_of_week" -eq 7 ]; then
             echo "is_sunday=true" >> $GITHUB_OUTPUT
           else
