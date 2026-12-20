@@ -59,8 +59,14 @@ ConfigurationOption* DBConfig::getOptionByName(const std::string& optionName) {
     return nullptr;
 }
 
+static constexpr std::string_view IN_MEMORY_PATH = ":memory:";
+
 bool DBConfig::isDBPathInMemory(const std::string& dbPath) {
-    return dbPath.empty() || dbPath == ":memory:";
+    return dbPath.empty() || dbPath.starts_with(IN_MEMORY_PATH);
+}
+
+std::string DBConfig::getInMemoryChildPath(const std::string& name) {
+    return std::string(IN_MEMORY_PATH) + name;
 }
 
 } // namespace main
