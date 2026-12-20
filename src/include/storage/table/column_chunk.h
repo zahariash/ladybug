@@ -278,9 +278,9 @@ public:
         common::row_idx_t outPos) const;
     // Folds committed update chains into the in-memory base and drops the folded nodes.
     // Only runs on IN_MEMORY chunks exclusively owned (use_count == 1); ON_DISK chunks
-    // and shared chunks are skipped. `horizon` is the oldest active startTS (or
-    // INVALID_TRANSACTION when no readers are active); only committed versions below it
-    // are folded. Returns true when any chain data was reclaimed.
+    // and shared chunks are skipped. Only committed versions below `horizon` are folded (see
+    // UpdateInfo::vacuumCommitted for what the caller must ensure). Returns true when any
+    // chain data was reclaimed.
     bool vacuumInMemoryUpdates(common::transaction_t horizon);
 
     // Clears the pending updates. If a scan shares them, drops only this chunk's reference
