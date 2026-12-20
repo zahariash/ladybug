@@ -134,6 +134,13 @@ LogicalPlan Planner::planQueryGraphCollection(const QueryGraphCollection& queryG
             getConnectedQueryGraphIdx(queryGraphCollection, info, skipGraph);
     }
 
+    // CountExistenceOptimizer leaves an input with a volatile predicate unlimited, so it keeps the
+    // usual plan. The pipeline checks the names of its copy nodes against its own query graph
+    // only, so it is not used next to other graphs.
+    const bool firstMatchOnly =
+        info.firstMatchOnly && queryGraphCollection.getNumQueryGraphs() == 1 &&
+        std::none_of(info.predicates.begin(), info.predicates.end(),
+            [](const auto& predicate) { return ExpressionVisitor::isVolatile(*predicate); });
     std::unordered_set<uint32_t> evaluatedPredicatesIndices;
     std::vector<LogicalPlan> planPerQueryGraph;
     for (auto i = 0u; i < queryGraphCollection.getNumQueryGraphs(); ++i) {
@@ -174,6 +181,7 @@ LogicalPlan Planner::planQueryGraphCollection(const QueryGraphCollection& queryG
         LogicalPlan plan;
         auto newInfo = info;
         newInfo.predicates = predicatesToEvaluate;
+        newInfo.firstMatchOnly = firstMatchOnly;
         switch (info.subqueryType) {
         case SubqueryPlanningType::NONE:
         case SubqueryPlanningType::UNNEST_CORRELATED: {
@@ -272,6 +280,15 @@ LogicalPlan Planner::planQueryGraph(const QueryGraph& queryGraph,
         }
     }
     auto bestPlan = plans[bestIdx].copy();
+    // The pipeline reaches its first match without reading a build side. When nothing matches it
+    // reads everything, so its estimated cost for a full read must not exceed the best plan's.
+    if (info.firstMatchOnly && queryGraph.getNumQueryRels() > 0) {
+        double pipelineCost = 0;
+        auto pipeline = planFirstMatchPipeline(queryGraph, pipelineCost);
+        if (pipeline.has_value() && pipelineCost <= static_cast<double>(bestPlan.getCost())) {
+            bestPlan = std::move(*pipeline);
+        }
+    }
     if (queryGraph.isEmpty()) {
         appendEmptyResult(bestPlan);
     }

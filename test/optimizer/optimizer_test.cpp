@@ -1970,6 +1970,25 @@ TEST_F(OptimizerTest, CountExtendChainStartsWhereStoredDirectionAllows) {
     check("(a:dir_a)-[:dir_kf]->(n:dir_a)<-[:dir_k]-(c:dir_a)", true, 2);
     check("(c:dir_a)-[:dir_k]->(n:dir_a)<-[:dir_kf]-(a:dir_a)", true, 2);
     check("(a:dir_a)-[:dir_kf]->(n:dir_a)<-[:dir_kf]-(c:dir_a)", false, 3);
+    // On this data, existence checks plan the chain as one pipeline, whose extends reach the
+    // chain rewrite in another order than the join plan's.
+    for (auto query :
+        {"CREATE NODE TABLE dir_b(id INT64 PRIMARY KEY);",
+            "CREATE REL TABLE dir_bk(FROM dir_b TO dir_b);",
+            "CREATE REL TABLE dir_bkf(FROM dir_b TO dir_b) WITH (storage_direction = 'fwd');",
+            "UNWIND range(1, 3) AS i CREATE (:dir_b {id: i});",
+            "MATCH (a:dir_b), (b:dir_b) WHERE a.id = 1 AND b.id IN [2, 3] "
+            "CREATE (a)-[:dir_bk]->(b);",
+            "MATCH (a:dir_b), (b:dir_b) WHERE a.id = 2 AND b.id = 3 CREATE (a)-[:dir_bkf]->(b);"}) {
+        ASSERT_TRUE(conn->query(query)->isSuccess()) << query;
+    }
+    for (auto query :
+        {"MATCH (a:dir_b)-[:dir_bk]->(n:dir_b)-[:dir_bkf]->(c:dir_b) RETURN count(*) > 0;",
+            "RETURN EXISTS { MATCH (a:dir_b)-[:dir_bk]->(n:dir_b)-[:dir_bkf]->(c:dir_b) };"}) {
+        auto result = conn->query(query);
+        ASSERT_TRUE(result->isSuccess()) << query << ": " << result->getErrorMessage();
+        EXPECT_TRUE(result->getNext()->getValue(0)->getValue<bool>()) << query;
+    }
 }
 
 // CREATE INDEX refuses icebug-disk tables, but a database created before that check can hold an
@@ -4836,6 +4855,38 @@ TEST_F(OptimizerTest, CountOfValueComparedWithZeroSkipsNulls) {
         "MATCH (a:person) OPTIONAL MATCH (a)-[:knows]->(b:person) RETURN count(b.ID) > 0"));
     EXPECT_FALSE(filtersNulls("MATCH (a:person) RETURN count(a.ID) > 0"));
     EXPECT_FALSE(filtersNulls("MATCH (a:person)-[:knows]->(b:person) RETURN count(b) > 0"));
+}
+
+TEST_F(OptimizerTest, ExistenceCheckOverCycleExtendsInOnePipeline) {
+    auto pipelined = [&](const std::string& query) {
+        auto plan = getRoot(query);
+        auto* root = plan->getLastOperator().get();
+        return hasOperatorType(root, planner::LogicalOperatorType::EXTEND) &&
+               !hasOperatorType(root, planner::LogicalOperatorType::HASH_JOIN) &&
+               !hasOperatorType(root, planner::LogicalOperatorType::INTERSECT);
+    };
+    const std::string pattern =
+        "(a:person)-[:studyAt]->(o:organisation)<-[:workAt]-(b:person), (a)-[:knows]->(b) ";
+    const std::string cycle = "MATCH " + pattern;
+    EXPECT_TRUE(pipelined(cycle + "RETURN count(*) > 0"));
+    EXPECT_TRUE(pipelined("RETURN EXISTS { " + cycle + "}"));
+    EXPECT_TRUE(
+        pipelined("MATCH (a:person)-[:knows]->(b:person)-[:knows]->(a) RETURN count(*) = 0"));
+    EXPECT_FALSE(pipelined(cycle + "RETURN count(*)"));
+    EXPECT_FALSE(pipelined("RETURN COUNT { " + cycle + "}"));
+    // The names of the copy nodes are checked against the pipeline's own query graph only.
+    EXPECT_FALSE(pipelined("MATCH (m:movies), " + pattern + "RETURN count(*) > 0"));
+    // The pipeline's estimated cost exceeds the intersect plan's.
+    EXPECT_FALSE(pipelined("MATCH (a:person)-[:knows]->(b:person)-[:knows]->(c:person), "
+                           "(a)-[:knows]->(c) RETURN count(*) > 0"));
+    EXPECT_FALSE(pipelined("MATCH (a:person)-[e1:knows]->(b:person)-[e2:knows]->(a) "
+                           "HINT ((a JOIN e1) JOIN b) JOIN e2 RETURN count(*) > 0"));
+    EXPECT_FALSE(pipelined(cycle + "WHERE random() >= 0 RETURN count(*) > 0"));
+    EXPECT_FALSE(pipelined(cycle + "WHERE a.age > random() RETURN count(*) > 0"));
+    // The pipeline scans only its first node, so no other node can have its properties read.
+    EXPECT_FALSE(pipelined(cycle + "WHERE a.age < b.age RETURN count(*) > 0"));
+    EXPECT_FALSE(pipelined(
+        "MATCH (a:person)-[:knows]->(b:person), (b)-[:knows*1..2]->(a) RETURN count(*) > 0"));
 }
 
 } // namespace testing
