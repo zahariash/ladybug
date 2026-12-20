@@ -2908,6 +2908,15 @@ TEST_F(AntiEdgeChainStorageGateTest, CountPrimaryKeyKeepsIcebugDiskKey) {
     ASSERT_TRUE(OptimizerTest::scansNodeProperty(plan->getLastOperator().get(), "v", "id"));
 }
 
+TEST_F(AntiEdgeChainStorageGateTest, CountExistenceKeepsNullFilterOnIcebugDiskKey) {
+    createIcebugDiskTables();
+    assertNonNativeEntries();
+    auto plan = getRoot("MATCH (u:user) RETURN count(u.id) > 0;");
+    auto* filter = OptimizerTest::findFilter(plan->getLastOperator().get());
+    ASSERT_NE(filter, nullptr);
+    EXPECT_EQ(filter->getPredicate()->expressionType, common::ExpressionType::IS_NOT_NULL);
+}
+
 // Icebug-disk rows live in parquet files, not in native node groups. The planner must still see
 // the real row count, and an equality on a column without statistics must get the default
 // selectivity instead of keeping every row.
@@ -4660,6 +4669,77 @@ TEST_F(OptimizerTest, LookupJoinDiscountsLargeFilteredOuter) {
     auto result = conn->query(query);
     ASSERT_TRUE(result->isSuccess()) << result->getErrorMessage();
     ASSERT_EQ(result->getNext()->getValue(0)->getValue<int64_t>(), 3000);
+}
+
+TEST_F(OptimizerTest, CountComparedWithZeroStopsAtFirstRow) {
+    auto capped = [&](const std::string& query) {
+        auto plan = getRoot(query);
+        return hasOperatorType(plan->getLastOperator().get(), planner::LogicalOperatorType::LIMIT);
+    };
+    EXPECT_TRUE(capped("MATCH (a:person)-[:knows]->(b:person) RETURN count(DISTINCT b.fName) > 0"));
+    EXPECT_TRUE(capped("MATCH (a:person) WHERE a.age > 20 RETURN count(*) = 0"));
+    EXPECT_TRUE(capped("MATCH (a:person) WHERE a.age > 20 RETURN 0 < count(*), count(*) >= 1"));
+    EXPECT_TRUE(capped("MATCH (a:person) RETURN count(*) <> 0, count(*) < 1, count(*) <= 0"));
+    EXPECT_TRUE(capped("MATCH (a:person) RETURN 1 > count(*), 0 >= count(*), 1 <= count(*)"));
+    EXPECT_TRUE(capped("RETURN EXISTS { MATCH (a:person)-[:knows]->(b:person) WHERE b.age > 20 }"));
+    EXPECT_FALSE(capped("MATCH (a:person) WHERE a.age > 20 RETURN count(*) > 1"));
+    EXPECT_FALSE(capped("MATCH (a:person) WHERE a.age > 20 RETURN count(*) >= 2"));
+    EXPECT_FALSE(capped("MATCH (a:person) RETURN count(*) = 1"));
+    EXPECT_FALSE(capped("MATCH (a:person) RETURN count(*) <> 1"));
+    EXPECT_FALSE(capped("MATCH (a:person) RETURN count(*) <= 1"));
+    EXPECT_FALSE(capped("MATCH (a:person) RETURN count(*) < 2"));
+    EXPECT_FALSE(capped("MATCH (a:person) RETURN count(*) > 1.5"));
+    EXPECT_FALSE(capped("RETURN count(*) > 0"));
+    EXPECT_FALSE(capped("UNWIND range(1, 5) AS i WITH i WHERE random() >= 0 RETURN count(*) > 0"));
+    EXPECT_FALSE(capped("MATCH (a:person) RETURN count(gen_random_uuid()) > 0"));
+    EXPECT_FALSE(capped("MATCH (a:person) WHERE setseed(0.1) IS NULL RETURN count(*) > 0"));
+    EXPECT_FALSE(capped("MATCH (a:person) WHERE a.age > 20 RETURN count(*) > 0, count(*)"));
+    EXPECT_FALSE(capped("MATCH (a:person) RETURN count(a.age) > 0, count(a.fName) > 0"));
+    EXPECT_FALSE(capped("MATCH (a:person) RETURN count(*) > 0, count(a.age) > 0"));
+    EXPECT_FALSE(capped("MATCH (a:person) RETURN a.gender, count(*) > 0"));
+    EXPECT_FALSE(capped("MATCH (a:person) RETURN sum(a.age) > 0"));
+}
+
+TEST_F(OptimizerTest, CountComparedWithZeroReexecutesPreparedPlan) {
+    auto check = [&](const std::string& query, std::vector<std::pair<int64_t, bool>> cases) {
+        auto prepared = conn->prepare(query);
+        ASSERT_TRUE(prepared->isSuccess()) << prepared->getErrorMessage();
+        for (auto [k, expected] : cases) {
+            auto result = conn->execute(prepared.get(), std::make_pair(std::string("k"), k));
+            ASSERT_TRUE(result->isSuccess()) << result->getErrorMessage();
+            EXPECT_EQ(result->getNext()->getValue(0)->getValue<bool>(), expected)
+                << query << ", k = " << k;
+        }
+    };
+    check("MATCH (a:person) WHERE a.age > $k RETURN count(*) > 0",
+        {{0, true}, {1000, false}, {0, true}});
+    // Compared with a parameter, the count is not capped: the next execution may need it all.
+    check("MATCH (a:person) RETURN count(*) > $k", {{0, true}, {5, true}, {100, false}, {7, true}});
+}
+
+TEST_F(OptimizerTest, CountComparedWithZeroKeepsRandomDraws) {
+    auto nextDrawAfter = [&](const std::string& query) {
+        EXPECT_TRUE(conn->query("RETURN setseed(0.25)")->isSuccess());
+        EXPECT_TRUE(conn->query(query)->isSuccess()) << query;
+        return conn->query("RETURN random()")->getNext()->getValue(0)->getValue<double>();
+    };
+    EXPECT_EQ(nextDrawAfter(
+                  "UNWIND range(1, 5) AS i WITH i, random() AS r WHERE r >= 0 RETURN count(*) > 0"),
+        nextDrawAfter("UNWIND range(1, 5) AS i RETURN i, random()"));
+}
+
+TEST_F(OptimizerTest, CountOfValueComparedWithZeroSkipsNulls) {
+    auto filtersNulls = [&](const std::string& query) {
+        auto plan = getRoot(query);
+        auto* filter = findFilter(plan->getLastOperator().get());
+        return filter != nullptr &&
+               filter->getPredicate()->expressionType == common::ExpressionType::IS_NOT_NULL;
+    };
+    EXPECT_TRUE(filtersNulls("MATCH (a:person) RETURN count(a.age) > 0"));
+    EXPECT_TRUE(filtersNulls(
+        "MATCH (a:person) OPTIONAL MATCH (a)-[:knows]->(b:person) RETURN count(b.ID) > 0"));
+    EXPECT_FALSE(filtersNulls("MATCH (a:person) RETURN count(a.ID) > 0"));
+    EXPECT_FALSE(filtersNulls("MATCH (a:person)-[:knows]->(b:person) RETURN count(b) > 0"));
 }
 
 } // namespace testing
