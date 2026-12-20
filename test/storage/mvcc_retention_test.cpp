@@ -949,5 +949,44 @@ TEST_F(MVCCRetentionTest, ConcurrentUpdateAndVacuumLeavesNoDanglingSlots) {
 }
 #endif
 
+class InMemoryVacuumHorizonTest : public EmptyDBTest {
+protected:
+    void SetUp() override {
+        EmptyDBTest::SetUp();
+        inMemMode = true;
+        databasePath = "";
+        createDBAndConn();
+        ASSERT_TRUE(conn->query("CREATE NODE TABLE N(id INT64, v INT64, PRIMARY KEY(id));")
+                        ->isSuccess());
+        ASSERT_TRUE(conn->query("CREATE (:N {id: 5, v: 1});")->isSuccess());
+    }
+
+    // Another connection's commit can run its vacuum between taking the horizon and folding with
+    // it. Returns what a transaction that began in that gap reads after `write` commits there.
+    std::string readAfterWriteDuringVacuum(const std::string& write) {
+        auto* manager = database->getTransactionManager();
+        main::Connection reader(database.get());
+        main::Connection writer(database.get());
+        const auto horizon = manager->takeInMemoryVacuumHorizon();
+        EXPECT_TRUE(reader.query("BEGIN TRANSACTION READ ONLY;")->isSuccess());
+        auto written = writer.query(write);
+        EXPECT_TRUE(written->isSuccess()) << written->getErrorMessage();
+        manager->vacuumInMemoryUpdates(*conn->getClientContext(), horizon);
+        auto result = reader.query("MATCH (a:N {id: 5}) RETURN a.v;");
+        if (!result->isSuccess()) {
+            return result->getErrorMessage();
+        }
+        return result->getNext()->getValue(0)->toString();
+    }
+};
+
+TEST_F(InMemoryVacuumHorizonTest, KeepsValueOfEarlierTransaction) {
+    EXPECT_EQ(readAfterWriteDuringVacuum("MATCH (a:N {id: 5}) SET a.v = 2;"), "1");
+}
+
+TEST_F(InMemoryVacuumHorizonTest, KeepsTableVersionOfEarlierTransaction) {
+    EXPECT_EQ(readAfterWriteDuringVacuum("ALTER TABLE N ADD q INT64;"), "1");
+}
+
 } // namespace testing
 } // namespace lbug
