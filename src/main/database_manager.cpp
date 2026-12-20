@@ -232,7 +232,7 @@ void DatabaseManager::createGraph(const std::string& graphName,
     catalog->setFunctionFallback(mainCatalog);
     auto dbPath = clientContext->getDatabasePath();
     auto graphPath = DBConfig::isDBPathInMemory(dbPath) ?
-                         ":" + graphName :
+                         DBConfig::getInMemoryChildPath(graphName) :
                          storage::StorageUtils::getGraphPath(dbPath, graphName);
     auto storageManager = std::make_unique<storage::StorageManager>(graphPath, false, false,
         *memoryManager, false, clientContext->getDBConfig()->enableDefaultHashIndex,
@@ -425,7 +425,7 @@ bool DatabaseManager::loadGraph(main::ClientContext* clientContext,
     catalog->setFunctionFallback(mainCatalog);
     auto dbPath = clientContext->getDatabasePath();
     auto graphPath = DBConfig::isDBPathInMemory(dbPath) ?
-                         ":" + graphName :
+                         DBConfig::getInMemoryChildPath(graphName) :
                          storage::StorageUtils::getGraphPath(dbPath, graphName);
 
     // Check if graph file exists before trying to load
