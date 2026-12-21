@@ -4,6 +4,7 @@
 #include <thread>
 #include <unordered_map>
 
+#include "common/copy_constructors.h"
 #include "common/task_system/task_scheduler.h"
 
 namespace lbug {
@@ -25,17 +26,25 @@ struct ResultSetDescriptor;
 // owned by (and destroyed with) the database rather than living in a process-wide thread_local:
 // a thread_local slot outlives Database::~Database and later releases (or worse, reuses) buffers
 // through a dangling MemoryManager pointer when the next database runs a query on that thread.
+// A thread's slot is freed when the thread exits, or when this database closes if that is first.
 // EXTENSION ABI: extensions ship once per minor version and must keep working with
 // patch-release CLIs, while inline accessors bake member offsets into extension binaries.
 // NEVER reorder/remove data members; ALWAYS append new members at the END (see #971).
 class ResultSetPool {
 public:
+    ResultSetPool();
+    ~ResultSetPool();
+    DELETE_COPY_AND_MOVE(ResultSetPool);
+
     // Returns the ResultSet cached for the calling thread when its descriptor id matches,
     // otherwise allocates a fresh one and caches it. The caller must keep the returned
     // shared_ptr for as long as it uses the ResultSet: a nested query on the same thread may
-    // replace the slot, and the pool's own reference is dropped when this database closes.
+    // replace the slot.
     std::shared_ptr<ResultSet> getOrCreate(ResultSetDescriptor* descriptor,
         storage::MemoryManager* memoryManager);
+
+    // Called by an exiting thread's hook, which holds the registry mutex that ~ResultSetPool takes.
+    void releaseThread(std::thread::id threadID);
 
 private:
     struct Entry {

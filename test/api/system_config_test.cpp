@@ -1,8 +1,13 @@
+#include <future>
+#include <thread>
+
 #include "api_test/api_test.h"
 #include "catalog/catalog.h"
 #include "catalog/catalog_entry/node_table_catalog_entry.h"
 #include "common/exception/buffer_manager.h"
 #include "common/system_config.h"
+#include "storage/buffer_manager/buffer_manager.h"
+#include "storage/buffer_manager/memory_manager.h"
 #include "storage/file_handle.h"
 #include "storage/storage_manager.h"
 #include "storage/table/node_table.h"
@@ -293,3 +298,44 @@ TEST_F(SystemConfigTest, testResultSetReuseDoesNotOutliveDatabase) {
             "graphIdentitySchemaVersion|qualified-scope-id-v2\n");
     }
 }
+
+#ifndef __SINGLE_THREADED__
+TEST_F(SystemConfigTest, testEndedThreadReleasesCachedResultSet) {
+    systemConfig->readOnly = false;
+    auto db = std::make_unique<Database>(databasePath, *systemConfig);
+    auto* bufferManager = db->getMemoryManager()->getBufferManager();
+    const auto limit = bufferManager->getUsedMemory() + 10'000'000;
+    std::thread([&] {
+        Connection con(db.get());
+        assertQuery(*con.query("RETURN repeat('x', 20000000)"));
+        ASSERT_GT(bufferManager->getUsedMemory(), limit);
+    }).join();
+    ASSERT_LT(bufferManager->getUsedMemory(), limit);
+}
+
+TEST_F(SystemConfigTest, testThreadExitsAfterOneOfItsDatabasesCloses) {
+    systemConfig->readOnly = false;
+    auto closed = std::make_unique<Database>(":memory:", *systemConfig);
+    auto open = std::make_unique<Database>(":memory:", *systemConfig);
+    auto* bufferManager = open->getMemoryManager()->getBufferManager();
+    const auto limit = bufferManager->getUsedMemory() + 10'000'000;
+    std::promise<void> queried;
+    std::promise<void> closedSignal;
+    std::thread thread([&, closedFuture = closedSignal.get_future()] {
+        {
+            Connection closedCon(closed.get());
+            assertQuery(*closedCon.query("RETURN repeat('x', 1000000)"));
+            Connection openCon(open.get());
+            assertQuery(*openCon.query("RETURN repeat('x', 20000000)"));
+        }
+        queried.set_value();
+        closedFuture.wait();
+    });
+    queried.get_future().wait();
+    EXPECT_GT(bufferManager->getUsedMemory(), limit);
+    closed.reset();
+    closedSignal.set_value();
+    thread.join();
+    ASSERT_LT(bufferManager->getUsedMemory(), limit);
+}
+#endif

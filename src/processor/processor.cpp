@@ -1,5 +1,8 @@
 #include "processor/processor.h"
 
+#include <unordered_set>
+#include <vector>
+
 #include "common/task_system/progress_bar.h"
 #include "common/usdt.h"
 #include "main/client_context.h"
@@ -23,17 +26,91 @@ void narrowSingleMorselScan(Task* task) {
     }
 }
 
+// ~ResultSetPool takes mtx, so a pool found in this set while holding mtx stays alive, and so
+// does its database's MemoryManager, which is destroyed after the pool. Lock order: mtx, then
+// ResultSetPool::mtx and the MemoryManager locks taken when a ResultSet is freed; nothing takes
+// mtx while holding those. Never destroyed, because threads can exit after static destructors
+// have run.
+struct OpenPools {
+    std::mutex mtx;
+    std::unordered_set<ResultSetPool*> pools;
+};
+
+OpenPools& openPools() {
+    static auto* instance = new OpenPools();
+    return *instance;
+}
+
+// Trivially destructible, so it can still be read after threadExitHook is destroyed: a query that
+// runs later on the exiting thread keeps its entry until the database closes.
+thread_local bool threadExitHookDone = false;
+
+// A closed pool's address can belong to a newer pool by the time the thread exits. Releasing the
+// exiting thread's entry there is still correct, since no live thread shares its id.
+struct ThreadExitHook {
+    std::vector<ResultSetPool*> pools;
+
+    ~ThreadExitHook() {
+        threadExitHookDone = true;
+        if (pools.empty()) {
+            return;
+        }
+        auto& open = openPools();
+        std::lock_guard lock{open.mtx};
+        for (auto* pool : pools) {
+            if (open.pools.contains(pool)) {
+                pool->releaseThread(std::this_thread::get_id());
+            }
+        }
+    }
+};
+
+thread_local ThreadExitHook threadExitHook;
+
+void releaseOnThreadExit(ResultSetPool* pool) {
+    if (threadExitHookDone) {
+        return;
+    }
+    auto& open = openPools();
+    std::lock_guard lock{open.mtx};
+    std::erase_if(threadExitHook.pools,
+        [&](auto* other) { return other == pool || !open.pools.contains(other); });
+    threadExitHook.pools.push_back(pool);
+}
+
 } // namespace
+
+ResultSetPool::ResultSetPool() {
+    auto& open = openPools();
+    std::lock_guard lock{open.mtx};
+    open.pools.insert(this);
+}
+
+ResultSetPool::~ResultSetPool() {
+    auto& open = openPools();
+    std::lock_guard lock{open.mtx};
+    open.pools.erase(this);
+}
+
+void ResultSetPool::releaseThread(std::thread::id threadID) {
+    // Declared before the lock, so the ResultSet is freed after unlocking.
+    decltype(entries)::node_type released;
+    std::lock_guard lock{mtx};
+    released = entries.extract(threadID);
+}
 
 std::shared_ptr<ResultSet> ResultSetPool::getOrCreate(ResultSetDescriptor* descriptor,
     MemoryManager* memoryManager) {
     const auto threadID = std::this_thread::get_id();
     std::shared_ptr<ResultSet> reusable;
+    bool firstOnThread = false;
     {
         std::lock_guard lock{mtx};
-        auto& entry = entries[threadID];
-        if (entry.resultSet && entry.descriptorID == descriptor->id) {
-            reusable = entry.resultSet;
+        auto it = entries.find(threadID);
+        if (it == entries.end()) {
+            firstOnThread = true;
+        } else if (it->second.descriptorID == descriptor->id) {
+            reusable = it->second.resultSet;
         }
     }
     if (reusable) {
@@ -41,6 +118,11 @@ std::shared_ptr<ResultSet> ResultSetPool::getOrCreate(ResultSetDescriptor* descr
         // its slot's ResultSet, so the reset happens after the lock is released.
         reusable->resetForReuse();
         return reusable;
+    }
+    // Registered before the entry is added, so a failed registration leaves no entry behind. Only
+    // this thread adds or removes its own entry, so none can appear in between.
+    if (firstOnThread) {
+        releaseOnThreadExit(this);
     }
     // First time on this thread, or a different prepared statement: allocate fresh outside the
     // lock, then swap it in and release the previous ResultSet after unlocking.
