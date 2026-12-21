@@ -347,6 +347,13 @@ void Optimizer::optimize(planner::LogicalPlan* plan, main::ClientContext* contex
         auto orderByPushDownOptimizer = OrderByPushDownOptimizer();
         orderByPushDownOptimizer.rewrite(plan);
 
+        // Count shortcuts that need filter push-down or bool folding first, such as a degree
+        // count over a primary-key scan, would not find a count that CountExistenceOptimizer has
+        // capped. Only plans with an existence check take this run, so other plans get their
+        // shortcuts from the later run alone, after HashJoinSIPOptimizer.
+        if (CountExistenceOptimizer::hasExistenceCheck(*plan)) {
+            countRelTableOptimizer.rewrite(plan);
+        }
         // Before LimitPushDownOptimizer, which pushes the LIMIT it adds further down.
         auto countExistenceOptimizer = CountExistenceOptimizer(context);
         countExistenceOptimizer.rewrite(plan);

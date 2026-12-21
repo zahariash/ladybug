@@ -157,8 +157,8 @@ True
 ---- 1
 True
 
-# nextval runs once per input batch here: five batches of 2048 rows. Stopping at the first row
-# would run it once.
+# In a projection, nextval runs once per input batch: five batches of 2048 rows. Stopping at the
+# first row would run it once.
 -CASE CountComparedWithZeroKeepsSideEffects
 -SKIP_VECTOR_CAPACITY_TESTS
 -STATEMENT CALL threads=1
@@ -179,3 +179,12 @@ True
 -STATEMENT MATCH (q:Q) RETURN count(*)
 ---- 1
 10000
+-STATEMENT CREATE SEQUENCE s2
+---- ok
+-LOG As a primary-key lookup's key, nextval runs once per input row
+-STATEMENT UNWIND range(1, 5000) AS i MATCH (q:Q) WHERE q.id = i + nextval('s2') RETURN count(*) > 0
+---- 1
+True
+-STATEMENT RETURN nextval('s2')
+---- 1
+5001

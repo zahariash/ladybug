@@ -33,6 +33,9 @@ class CountExistenceOptimizer {
 public:
     explicit CountExistenceOptimizer(main::ClientContext* context) : context{context} {}
 
+    // Whether the plan has a count compared only for existence, which the rewrite may cap.
+    static bool hasExistenceCheck(const planner::LogicalPlan& plan);
+
     void rewrite(planner::LogicalPlan* plan);
 
 private:

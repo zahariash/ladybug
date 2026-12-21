@@ -4706,11 +4706,59 @@ TEST_F(OptimizerTest, CountComparedWithZeroStopsAtFirstRow) {
     EXPECT_FALSE(capped("UNWIND range(1, 5) AS i WITH i WHERE random() >= 0 RETURN count(*) > 0"));
     EXPECT_FALSE(capped("MATCH (a:person) RETURN count(gen_random_uuid()) > 0"));
     EXPECT_FALSE(capped("MATCH (a:person) WHERE setseed(0.1) IS NULL RETURN count(*) > 0"));
+    EXPECT_FALSE(capped("MATCH (a:person)-[:knows*1..2 (r, n | WHERE r.comments IS NOT NULL OR "
+                        "random() < 2.0)]->(b:person) RETURN count(*) > 0"));
+    // A guard that holds without the rel-predicate check: a node predicate is planned as a FILTER
+    // below the recursive extend.
+    EXPECT_FALSE(
+        capped("MATCH (a:person)-[:knows*1..2 (r, n | WHERE n.age > random())]->(b:person) RETURN "
+               "count(*) > 0"));
+    ASSERT_TRUE(conn->query("CREATE SEQUENCE exist_seq")->isSuccess());
+    const std::string volatileKey = "UNWIND range(1, 5) AS i MATCH (a:person) WHERE a.ID = i + "
+                                    "nextval('exist_seq') RETURN count(*) > 0";
+    EXPECT_TRUE(hasOperatorType(getRoot(volatileKey)->getLastOperator().get(),
+        planner::LogicalOperatorType::QUERY_PRIMARY_KEY_LOOKUP));
+    EXPECT_FALSE(capped(volatileKey));
     EXPECT_FALSE(capped("MATCH (a:person) WHERE a.age > 20 RETURN count(*) > 0, count(*)"));
     EXPECT_FALSE(capped("MATCH (a:person) RETURN count(a.age) > 0, count(a.fName) > 0"));
     EXPECT_FALSE(capped("MATCH (a:person) RETURN count(*) > 0, count(a.age) > 0"));
     EXPECT_FALSE(capped("MATCH (a:person) RETURN a.gender, count(*) > 0"));
     EXPECT_FALSE(capped("MATCH (a:person) RETURN sum(a.age) > 0"));
+}
+
+TEST_F(OptimizerTest, CountComparedWithZeroKeepsStoredCounts) {
+    auto answeredBy = [&](const std::string& query, planner::LogicalOperatorType type) {
+        auto plan = getRoot(query);
+        auto* root = plan->getLastOperator().get();
+        return hasOperatorType(root, type) &&
+               !hasOperatorType(root, planner::LogicalOperatorType::LIMIT);
+    };
+    EXPECT_TRUE(answeredBy("MATCH (a:person)-[:knows]->(b:person) WHERE true RETURN count(*) > 0",
+        planner::LogicalOperatorType::COUNT_REL_TABLE));
+    // The degree table needs the primary-key scan that filter push-down makes. The CSR declaration
+    // states that each key is its node's offset.
+    ASSERT_TRUE(
+        conn->query("CREATE NODE TABLE exist_user(id INT64, PRIMARY KEY(id));")->isSuccess());
+    ASSERT_TRUE(conn->query("CREATE (:exist_user {id: 0}), (:exist_user {id: 1});")->isSuccess());
+    ASSERT_TRUE(
+        conn->query("CREATE REL TABLE exist_follows(FROM exist_user TO exist_user);")->isSuccess());
+    ASSERT_TRUE(conn->query("MATCH (a:exist_user), (b:exist_user) WHERE a.id = 0 AND b.id = 1 "
+                            "CREATE (a)-[:exist_follows]->(b);")
+                    ->isSuccess());
+    ASSERT_TRUE(conn->query("ALTER TABLE exist_user SET SORTED BY (id ASC) CSR;")->isSuccess());
+    for (auto [id, expected] : {std::pair{0, true}, std::pair{1, false}}) {
+        auto query = std::format(
+            "MATCH (a:exist_user)-[:exist_follows]->(b) WHERE a.id = {} RETURN count(*) > 0", id);
+        EXPECT_TRUE(answeredBy(query, planner::LogicalOperatorType::REL_DEGREE_TABLE)) << query;
+        auto result = conn->query(query);
+        ASSERT_TRUE(result->isSuccess()) << result->getErrorMessage();
+        EXPECT_EQ(result->getNext()->getValue(0)->getValue<bool>(), expected) << query;
+    }
+    // count(NULL) counts nothing, so the stored degree must not answer it.
+    auto countNull = conn->query(
+        "MATCH (a:exist_user)-[:exist_follows]->(b) WHERE a.id = 0 RETURN count(NULL) > 0");
+    ASSERT_TRUE(countNull->isSuccess()) << countNull->getErrorMessage();
+    EXPECT_FALSE(countNull->getNext()->getValue(0)->getValue<bool>());
 }
 
 TEST_F(OptimizerTest, CountComparedWithZeroReexecutesPreparedPlan) {
@@ -4739,6 +4787,11 @@ TEST_F(OptimizerTest, CountComparedWithZeroKeepsRandomDraws) {
     EXPECT_EQ(nextDrawAfter(
                   "UNWIND range(1, 5) AS i WITH i, random() AS r WHERE r >= 0 RETURN count(*) > 0"),
         nextDrawAfter("UNWIND range(1, 5) AS i RETURN i, random()"));
+    ASSERT_TRUE(conn->query("CALL threads=1")->isSuccess());
+    const std::string pattern =
+        "MATCH (a:person)-[:knows*1..2 (r, n | WHERE random() < size(r.comments))]->(b:person) ";
+    EXPECT_EQ(nextDrawAfter(pattern + "RETURN count(*) > 0"),
+        nextDrawAfter(pattern + "RETURN count(*) > 1"));
 }
 
 TEST_F(OptimizerTest, CountOfValueComparedWithZeroSkipsNulls) {

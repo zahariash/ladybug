@@ -131,6 +131,49 @@ bool countArgumentCanBeNull(const Expression& argument, const LogicalOperator& i
     return subtreeCanSupplyNulls(input);
 }
 
+// The aggregate's counts if the projection above uses them only to decide whether the aggregate's
+// input has a row, and the input may stop at its first row.
+std::optional<Counts> getExistenceCounts(const LogicalProjection& projection,
+    const LogicalAggregate& aggregate) {
+    if (!aggregate.getAllKeys().empty()) {
+        return std::nullopt;
+    }
+    auto counts = getCountsOfSameRows(aggregate);
+    if (!counts.has_value()) {
+        return std::nullopt;
+    }
+    for (auto& expr : projection.getExpressionsToProject()) {
+        if (!usesCountsOnlyForExistence(*expr, *counts)) {
+            return std::nullopt;
+        }
+    }
+    if (subtreeHasVolatileEffects(*aggregate.getChild(0))) {
+        return std::nullopt;
+    }
+    return counts;
+}
+
+bool isProjectionOverAggregate(const LogicalOperator& op) {
+    return op.getOperatorType() == LogicalOperatorType::PROJECTION &&
+           op.getChild(0)->getOperatorType() == LogicalOperatorType::AGGREGATE;
+}
+
+bool containsExistenceCheck(const LogicalOperator& op) {
+    if (isProjectionOverAggregate(op)) {
+        const auto& projection = op.constCast<LogicalProjection>();
+        const auto& aggregate = op.getChild(0)->constCast<LogicalAggregate>();
+        if (getExistenceCounts(projection, aggregate).has_value()) {
+            return true;
+        }
+    }
+    for (auto i = 0u; i < op.getNumChildren(); ++i) {
+        if (containsExistenceCheck(*op.getChild(i))) {
+            return true;
+        }
+    }
+    return false;
+}
+
 bool isLimitOfAtMostOne(const LogicalOperator& op) {
     if (op.getOperatorType() != LogicalOperatorType::LIMIT) {
         return false;
@@ -143,6 +186,10 @@ bool isLimitOfAtMostOne(const LogicalOperator& op) {
 
 } // namespace
 
+bool CountExistenceOptimizer::hasExistenceCheck(const LogicalPlan& plan) {
+    return containsExistenceCheck(*plan.getLastOperator());
+}
+
 void CountExistenceOptimizer::rewrite(LogicalPlan* plan) {
     visitOperator(plan->getLastOperator().get());
 }
@@ -151,8 +198,7 @@ void CountExistenceOptimizer::visitOperator(LogicalOperator* op) {
     for (auto i = 0u; i < op->getNumChildren(); ++i) {
         visitOperator(op->getChild(i).get());
     }
-    if (op->getOperatorType() == LogicalOperatorType::PROJECTION &&
-        op->getChild(0)->getOperatorType() == LogicalOperatorType::AGGREGATE) {
+    if (isProjectionOverAggregate(*op)) {
         tryCapAggregateInput(op->constCast<LogicalProjection>(),
             op->getChild(0)->cast<LogicalAggregate>());
     }
@@ -160,19 +206,8 @@ void CountExistenceOptimizer::visitOperator(LogicalOperator* op) {
 
 void CountExistenceOptimizer::tryCapAggregateInput(const LogicalProjection& projection,
     LogicalAggregate& aggregate) {
-    if (!aggregate.getAllKeys().empty()) {
-        return;
-    }
-    auto counts = getCountsOfSameRows(aggregate);
+    auto counts = getExistenceCounts(projection, aggregate);
     if (!counts.has_value()) {
-        return;
-    }
-    for (auto& expr : projection.getExpressionsToProject()) {
-        if (!usesCountsOnlyForExistence(*expr, *counts)) {
-            return;
-        }
-    }
-    if (subtreeHasVolatileEffects(*aggregate.getChild(0))) {
         return;
     }
     // Under COUNT(*) the input is a PROJECTION that keeps no column, and a LIMIT cannot count rows

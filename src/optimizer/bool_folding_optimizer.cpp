@@ -25,6 +25,7 @@
 #include "function/arithmetic/vector_arithmetic_functions.h"
 #include "function/boolean/vector_boolean_functions.h"
 #include "function/scalar_function.h"
+#include "planner/operator/extend/logical_recursive_extend.h"
 #include "planner/operator/logical_accumulate.h"
 #include "planner/operator/logical_aggregate.h"
 #include "planner/operator/logical_cross_product.h"
@@ -37,6 +38,7 @@
 #include "planner/operator/logical_projection.h"
 #include "planner/operator/logical_unwind.h"
 #include "planner/operator/operator_properties.h"
+#include "planner/operator/scan/logical_query_primary_key_lookup.h"
 
 using namespace lbug::binder;
 using namespace lbug::common;
@@ -110,8 +112,23 @@ bool operatorHasExpr(const LogicalOperator& op, bool (*matches)(const Expression
         const auto& agg = op.constCast<LogicalAggregate>();
         return anyMatches(agg.getAllKeys()) || anyMatches(agg.getAggregates());
     }
+    case LogicalOperatorType::RECURSIVE_EXTEND: {
+        // A node predicate is planned as a child of this operator, which the caller visits.
+        const auto& bindData = op.constCast<LogicalRecursiveExtend>().getBindData();
+        for (const auto& info : bindData.graphEntry.relInfos) {
+            if (info.predicate != nullptr && matches(*info.predicate)) {
+                return true;
+            }
+        }
+        return false;
+    }
+    case LogicalOperatorType::QUERY_PRIMARY_KEY_LOOKUP:
+        return matches(*op.constCast<LogicalQueryPrimaryKeyLookup>().getKey());
     // Pure operators that do not evaluate new scalar expressions of their own, plus non-PURE
-    // write/DDL/IO operators (already caught by SideEffectClass != PURE in the caller).
+    // write/DDL/IO operators (already caught by SideEffectClass != PURE in the caller). Filters
+    // pushed into scans and extends, and the keys of hash joins, are never volatile:
+    // FilterPushDownOptimizer leaves volatile predicates in their FILTER and keeps volatile keys
+    // out of joins.
     case LogicalOperatorType::ACCUMULATE:
     case LogicalOperatorType::ALTER:
     case LogicalOperatorType::ANALYZE:
@@ -156,9 +173,7 @@ bool operatorHasExpr(const LogicalOperator& op, bool (*matches)(const Expression
     case LogicalOperatorType::PACKED_EXTEND:
     case LogicalOperatorType::PARTITIONER:
     case LogicalOperatorType::PATH_PROPERTY_PROBE:
-    case LogicalOperatorType::QUERY_PRIMARY_KEY_LOOKUP:
     case LogicalOperatorType::REACHABLE_COUNT:
-    case LogicalOperatorType::RECURSIVE_EXTEND:
     case LogicalOperatorType::REL_DEGREE_TABLE:
     case LogicalOperatorType::SCAN_NODE_TABLE:
     case LogicalOperatorType::SEMI_MASKER:
