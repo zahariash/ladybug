@@ -180,13 +180,15 @@ public:
     // `writeRow(vectorIdx, rowInVector, srcData, srcPosInSrc)`, then drops every committed
     // node with version < horizon. Uncommitted nodes (version >= START_TRANSACTION_ID) and
     // committed nodes with version >= horizon are kept. When `horizon` is INVALID_TRANSACTION
-    // (no active readers) every committed node is folded and dropped, so the chain only
-    // retains uncommitted entries. Returns true when any committed data was folded.
+    // every committed node is folded and dropped, so the chain only retains uncommitted
+    // entries. Returns true when any committed data was folded.
     // Uncommitted nodes linked under the slot lock are preserved. Slots stay alive while
     // reserved: every function that takes a slot under mtx holds mtx until it has taken the
     // slot's own lock, so no slot can be emptied and popped in between.
-    // Must NOT run while an older reader (startTS <= folded versions) is still active: the
-    // caller must ensure `horizon` is the oldest active startTS (or INVALID when none).
+    // Must NOT fold a version that a transaction still reads: `horizon` must not exceed the
+    // startTS of any transaction that is open or begins before this returns, and
+    // INVALID_TRANSACTION is safe only when none can begin meanwhile (see
+    // TransactionManager::takeInMemoryVacuumHorizon).
     bool vacuumCommitted(common::transaction_t horizon,
         const std::function<void(common::idx_t, common::sel_t, const VectorUpdateInfo*,
             common::idx_t)>& writeRow);

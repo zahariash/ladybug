@@ -355,10 +355,16 @@ void TransactionManager::rollback(main::ClientContext& clientContext, transactio
     }
 }
 
-void TransactionManager::vacuumInMemoryUpdates(main::ClientContext& clientContext) {
-    // Oldest active startTS, or INVALID_TRANSACTION when no transaction is open. Only
-    // committed versions below it may be folded; newer versions stay for live readers.
-    const auto horizon = snapshotHorizon();
+transaction_t TransactionManager::takeInMemoryVacuumHorizon() {
+    std::unique_lock lck{mtxForSerializingPublicFunctionCalls};
+    if (!activeTransactions.empty()) {
+        return activeTransactions.front()->getStartTS();
+    }
+    return lastTimestamp.fetch_add(1, std::memory_order_acq_rel) + 1;
+}
+
+void TransactionManager::vacuumInMemoryUpdates(main::ClientContext& clientContext,
+    transaction_t horizon) {
     // Main storage manager plus any graph and partition-child managers (mirrors
     // Checkpointer::collectCheckpointTargets plus per-partition files).
     std::vector<StorageManager*> managers;

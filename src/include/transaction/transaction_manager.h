@@ -28,6 +28,7 @@ namespace testing {
 class DBTest;
 class FlakyBufferManager;
 class FlakyCheckpointer;
+class InMemoryVacuumHorizonTest;
 class TransactionRegistryGuardTest;
 } // namespace testing
 
@@ -37,6 +38,7 @@ class TransactionManager {
     friend class testing::DBTest;
     friend class testing::FlakyBufferManager;
     friend class testing::FlakyCheckpointer;
+    friend class testing::InMemoryVacuumHorizonTest;
     friend class testing::TransactionRegistryGuardTest;
 
     using init_checkpointer_func_t =
@@ -130,7 +132,16 @@ private:
 
     // Reclaims superseded in-memory MVCC versions (see StorageManager::vacuumInMemoryUpdates).
     // Used by in-memory commits and checkpoints, which otherwise never prune version chains.
-    void vacuumInMemoryUpdates(main::ClientContext& clientContext);
+    void vacuumInMemoryUpdates(main::ClientContext& clientContext) {
+        vacuumInMemoryUpdates(clientContext, takeInMemoryVacuumHorizon());
+    }
+    void vacuumInMemoryUpdates(main::ClientContext& clientContext, common::transaction_t horizon);
+    // The oldest open start timestamp. With no transaction open it bumps lastTimestamp and
+    // returns the new value: a transaction that begins during the vacuum starts there and a
+    // write that commits during it comes later, so the vacuum keeps what such a reader sees.
+    // Every earlier commit is below the new value, which the storage fold and index reclaim
+    // need to fold it, since they keep versions at or above the horizon.
+    common::transaction_t takeInMemoryVacuumHorizon();
 
     bool hasActiveWriteTransactionNoLock() const {
         return activeWriteTransactionCount.load(std::memory_order_acquire) > 0;

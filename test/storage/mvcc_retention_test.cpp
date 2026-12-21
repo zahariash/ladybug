@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <atomic>
+#include <filesystem>
 #include <mutex>
 #include <numeric>
 #include <random>
@@ -15,10 +16,12 @@
 #include "graph_test/private_graph_test.h"
 #include "main/connection.h"
 #include "storage/buffer_manager/memory_manager.h"
+#include "storage/storage_manager.h"
 #include "storage/table/node_table.h"
 #include "storage/table/update_info.h"
 #include "storage/table/version_info.h"
 #include "transaction/transaction.h"
+#include "transaction/transaction_context.h"
 #include "transaction/transaction_manager.h"
 
 using namespace lbug::common;
@@ -948,6 +951,74 @@ TEST_F(MVCCRetentionTest, ConcurrentUpdateAndVacuumLeavesNoDanglingSlots) {
     EXPECT_FALSE(updateInfo.hasUpdates(&reader, 0, nextVector.load() * DEFAULT_VECTOR_CAPACITY));
 }
 #endif
+
+class InMemoryVacuumHorizonTest : public EmptyDBTest {
+protected:
+    void SetUp() override {
+        EmptyDBTest::SetUp();
+        // The vacuum runs only in memory; drop the directory made for an on-disk database.
+        if (!inMemMode) {
+            std::filesystem::remove_all(std::filesystem::path(databasePath).parent_path());
+        }
+        inMemMode = true;
+        databasePath = "";
+        createDBAndConn();
+        ASSERT_TRUE(
+            conn->query("CREATE NODE TABLE N(id INT64, v INT64, PRIMARY KEY(id));")->isSuccess());
+        ASSERT_TRUE(conn->query("CREATE (:N {id: 5, v: 1});")->isSuccess());
+    }
+
+    // Another connection's commit can run its vacuum between taking the horizon and folding with
+    // it. Returns what a transaction that began in that gap reads after `write` commits there.
+    std::string readAfterWriteDuringVacuum(const std::string& write) {
+        auto* manager = database->getTransactionManager();
+        main::Connection reader(database.get());
+        main::Connection writer(database.get());
+        const auto horizon = manager->takeInMemoryVacuumHorizon();
+        // A BEGIN query would commit its analyzer transaction first, which vacuums and bumps the
+        // timestamp; beginning directly starts the reader exactly at the horizon.
+        TransactionContext::Get(*getClientContext(reader))->beginReadTransaction();
+        auto written = writer.query(write);
+        EXPECT_TRUE(written->isSuccess()) << written->getErrorMessage();
+        manager->vacuumInMemoryUpdates(*conn->getClientContext(), horizon);
+        auto result = reader.query("MATCH (a:N {id: 5}) RETURN a.v;");
+        if (!result->isSuccess()) {
+            return result->getErrorMessage();
+        }
+        return result->getNext()->getValue(0)->toString();
+    }
+
+    bool nodeHasUpdateChain() {
+        auto* context = getClientContext(*conn);
+        EXPECT_TRUE(conn->query("BEGIN TRANSACTION READ ONLY;")->isSuccess());
+        const auto tableID = catalog::Catalog::Get(*context)
+                                 ->getTableCatalogEntry(Transaction::Get(*context), "N")
+                                 ->getTableID();
+        auto& table = StorageManager::Get(*context)->getTable(tableID)->cast<NodeTable>();
+        const auto result = table.getNodeGroup(0)->getChunkedNodeGroup(0)->hasUpdates();
+        EXPECT_TRUE(conn->query("COMMIT;")->isSuccess());
+        return result;
+    }
+};
+
+TEST_F(InMemoryVacuumHorizonTest, KeepsValueOfEarlierTransaction) {
+    EXPECT_EQ(readAfterWriteDuringVacuum("MATCH (a:N {id: 5}) SET a.v = 2;"), "1");
+}
+
+TEST_F(InMemoryVacuumHorizonTest, KeepsTableVersionOfEarlierTransaction) {
+    EXPECT_EQ(readAfterWriteDuringVacuum("ALTER TABLE N ADD q INT64;"), "1");
+}
+
+// Guard: the vacuum after a commit with nothing else open folds that commit too, which a horizon
+// equal to its commit timestamp would not.
+TEST_F(InMemoryVacuumHorizonTest, VacuumWithNothingOpenFoldsLastCommit) {
+    ASSERT_TRUE(conn->query("MATCH (a:N {id: 5}) SET a.v = 2;")->isSuccess());
+    EXPECT_FALSE(nodeHasUpdateChain());
+    main::Connection reader(database.get());
+    ASSERT_TRUE(reader.query("BEGIN TRANSACTION READ ONLY;")->isSuccess());
+    ASSERT_TRUE(conn->query("MATCH (a:N {id: 5}) SET a.v = 3;")->isSuccess());
+    EXPECT_TRUE(nodeHasUpdateChain());
+}
 
 } // namespace testing
 } // namespace lbug

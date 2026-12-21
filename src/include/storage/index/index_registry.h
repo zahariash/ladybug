@@ -23,8 +23,8 @@ class PageAllocator;
 // - CREATE inserts a shared_ptr under the new OID (invisible to other snapshots via CatalogEntry
 //   timestamp = txnID) and registers a rollback callback to erase it on abort.
 // - DROP marks the CatalogEntry deleted while keeping the shared_ptr alive so active readers
-//   continue reading safely; retired indexes are reclaimed once TransactionManager::snapshotHorizon
-//   advances past their drop commit timestamp.
+//   continue reading safely; retired indexes are reclaimed once the caller's retention horizon
+//   passes their drop commit timestamp.
 class IndexRegistry {
 public:
     static constexpr common::oid_t SYNTHETIC_TABLE_INDEX_OID_START = 1ULL << 62;
