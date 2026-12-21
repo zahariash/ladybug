@@ -513,6 +513,34 @@ TEST_F(CardinalityTest, UncommittedInsertAfterDropKeepsPlannerEstimates) {
     ASSERT_TRUE(conn->query("ROLLBACK")->isSuccess());
 }
 
+TEST_F(CardinalityTest, CheckpointAfterDropKeepsPlannerEstimates) {
+    // The checkpoint after a DROP renumbers the columns behind the dropped one. b must keep its
+    // own statistics: read from a's, its range is [7, 7] and `b > 50` estimates one row.
+    ASSERT_TRUE(conn->query("CREATE NODE TABLE EstDropCkpt(id INT64 PRIMARY KEY, a INT64, b INT64)")
+                    ->isSuccess());
+    ASSERT_TRUE(conn->query("UNWIND range(1, 100) AS i CREATE (:EstDropCkpt {id: i, a: 7, b: i})")
+                    ->isSuccess());
+    ASSERT_TRUE(conn->query("ALTER TABLE EstDropCkpt DROP a")->isSuccess());
+    ASSERT_TRUE(conn->query("CHECKPOINT")->isSuccess());
+    expectFilterEstimateNear("EstDropCkpt", "u.b > 50", 50, 2);
+}
+
+TEST_F(CardinalityTest, CheckpointAfterRolledBackAddKeepsPlannerEstimates) {
+    // The rolled-back ADD leaves statistics with the range [5, 5] behind. The checkpoint must
+    // drop them with the column: e, added next, takes the same slot, and read from them
+    // `e > 50` estimates one row.
+    ASSERT_TRUE(
+        conn->query("CREATE NODE TABLE EstAddCkpt(id INT64 PRIMARY KEY, b INT64)")->isSuccess());
+    ASSERT_TRUE(
+        conn->query("UNWIND range(1, 100) AS i CREATE (:EstAddCkpt {id: i, b: i})")->isSuccess());
+    ASSERT_TRUE(conn->query("BEGIN TRANSACTION")->isSuccess());
+    ASSERT_TRUE(conn->query("ALTER TABLE EstAddCkpt ADD d INT64 DEFAULT 5")->isSuccess());
+    ASSERT_TRUE(conn->query("ROLLBACK")->isSuccess());
+    ASSERT_TRUE(conn->query("CHECKPOINT")->isSuccess());
+    ASSERT_TRUE(conn->query("ALTER TABLE EstAddCkpt ADD e INT64 DEFAULT 100")->isSuccess());
+    expectFilterEstimate("EstAddCkpt", "u.e > 50", 100);
+}
+
 TEST_F(CardinalityTest, TestPopulatedAfterOptimizations) {
     // Filter push down
     auto plan = getRoot("EXPLAIN LOGICAL MATCH (a:person)-[e]->(b) "

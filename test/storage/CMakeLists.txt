@@ -15,6 +15,7 @@ add_lbug_test(art_index_range_count_test art_index_range_count_test.cpp)
 add_lbug_test(rel_tests rel_scan_test.cpp rel_scan_state_test.cpp rel_delete_test.cpp
     rel_degree_test.cpp rel_row_lookup_cache_test.cpp table_columns_concurrency_test.cpp)
 add_lbug_test(node_update_test node_update_test.cpp)
+add_lbug_test(node_group_collection_stats_test node_group_collection_stats_test.cpp)
 add_lbug_test(detach_delete_test detach_delete_test.cpp)
 add_lbug_test(storage_utils_test storage_utils_test.cpp)
 add_lbug_test(string_chunk_scan_test string_chunk_scan_test.cpp)
