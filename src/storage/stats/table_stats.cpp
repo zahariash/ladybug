@@ -44,6 +44,16 @@ void TableStats::update(const std::vector<common::column_id_t>& columnIDs,
     incrementCardinality(numValues);
 }
 
+void TableStats::keepColumns(const std::vector<common::column_id_t>& columnIDs) {
+    std::vector<ColumnStats> kept;
+    kept.reserve(columnIDs.size());
+    for (const auto columnID : columnIDs) {
+        DASSERT(columnID < columnStats.size());
+        kept.push_back(std::move(columnStats[columnID]));
+    }
+    columnStats = std::move(kept);
+}
+
 void TableStats::serialize(common::Serializer& serializer) const {
     serializer.writeDebuggingInfo("cardinality");
     serializer.write(cardinality);
