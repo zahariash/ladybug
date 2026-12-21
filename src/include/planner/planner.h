@@ -249,6 +249,8 @@ public:
     void appendBoundNodeNotNullFilters(const binder::QueryGraphCollection& queryGraphCollection,
         const binder::expression_vector& correlatedExprs, LogicalPlan& innerPlan);
     void planSubqueryIfNecessary(std::shared_ptr<binder::Expression> expression, LogicalPlan& plan);
+    void appendUnwoundNodeProperties(const binder::QueryGraphCollection& queryGraphCollection,
+        const binder::expression_vector& clauseExpressions, bool onlyRead, LogicalPlan& plan);
     // Decorrelates a leg with correlated expressions: computes the decision's analysis inputs
     // from the leg, plans the inner side of the strategy it decides and, for the replay shape
     // (CORRELATED), appends the ACCUMULATE that feeds the replay to outerPlan. The returned leg
@@ -539,6 +541,7 @@ public:
 private:
     main::ClientContext* clientContext;
     PropertyExprCollection propertyExprCollection;
+    binder::expression_set unwoundNodeIDs;
     CardinalityEstimator cardinalityEstimator;
     JoinOrderEnumeratorContext context;
     const QueryGraphPlanningInfo* currentQueryGraphPlanningInfo = nullptr;
