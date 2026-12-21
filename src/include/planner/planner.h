@@ -288,7 +288,8 @@ public:
         const QueryGraphPlanningInfo& info);
 
     // Plan a query graph as a single pipeline, which an existence check can stop at its first
-    // match.
+    // match. flatCost is set only when a plan is returned: its estimated cost for a full read,
+    // scaled up when the start scan has fewer morsels than threads.
     std::optional<LogicalPlan> planFirstMatchPipeline(const binder::QueryGraph& queryGraph,
         double& flatCost);
     std::optional<LogicalPlan> planFirstMatchPipelineFrom(const binder::QueryGraph& queryGraph,

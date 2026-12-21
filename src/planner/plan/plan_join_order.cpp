@@ -280,12 +280,15 @@ LogicalPlan Planner::planQueryGraph(const QueryGraph& queryGraph,
         }
     }
     auto bestPlan = plans[bestIdx].copy();
-    // The pipeline reaches its first match without reading a build side. When nothing matches it
-    // reads everything, so its estimated cost for a full read must not exceed the best plan's.
-    if (info.firstMatchOnly && queryGraph.getNumQueryRels() > 0) {
+    // The pipeline reaches its first match without reading a build side. It starts from a node's
+    // own scan plan, which holds the node's predicates only when no outer query binds the node.
+    if (info.firstMatchOnly && info.subqueryType == SubqueryPlanningType::NONE &&
+        queryGraph.getNumQueryRels() > 0) {
         double pipelineCost = 0;
         auto pipeline = planFirstMatchPipeline(queryGraph, pipelineCost);
-        if (pipeline.has_value() && pipelineCost <= static_cast<double>(bestPlan.getCost())) {
+        const auto maxCost =
+            PlannerKnobs::FIRST_MATCH_MAX_COST_RATIO * static_cast<double>(bestPlan.getCost());
+        if (pipeline.has_value() && pipelineCost < maxCost) {
             bestPlan = std::move(*pipeline);
         }
     }
