@@ -1,13 +1,13 @@
 #include <algorithm>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
-#include "binder/binder.h"
 #include "graph_test/private_graph_test.h"
-#include "parser/parser.h"
 #include "planner/operator/logical_plan.h"
-#include "planner/planner.h"
+#include "planner_plan.h"
 #include "test_helper/test_helper.h"
+#include "test_runner/test_runner.h"
 #include <format>
 
 namespace lbug {
@@ -93,29 +93,25 @@ public:
 
     // Rows the planner expects `query` to return. An operator's cardinality counts tuples with
     // the unflat groups still packed, so each unflat group, projected or not, contributes its
-    // multiplier. The plan comes straight from the planner: the optimizer recomputes the
-    // schemas, which resets the multipliers.
+    // multiplier.
     double getEstimate(const std::string& query) {
-        EXPECT_TRUE(conn->query("BEGIN TRANSACTION READ ONLY")->isSuccess());
-        auto estimate = 0.0;
-        {
-            const auto parsed = parser::Parser::parseQuery(query);
-            binder::Binder binder{conn->getClientContext()};
-            const auto bound = binder.bind(*parsed[0]);
-            planner::Planner planner{conn->getClientContext()};
-            const auto plan = planner.planStatement(*bound);
-            const auto& root = *plan.getLastOperator();
-            const auto schema = root.getSchema();
-            estimate = static_cast<double>(root.getCardinality());
-            for (auto i = 0u; i < schema->getNumGroups(); ++i) {
-                const auto group = schema->getGroup(i);
-                if (!group->isFlat()) {
-                    estimate *= group->getMultiplier();
-                }
+        const auto plan = getPlannerPlan(*conn, query);
+        const auto& root = *plan.getLastOperator();
+        const auto schema = root.getSchema();
+        auto estimate = static_cast<double>(root.getCardinality());
+        for (auto i = 0u; i < schema->getNumGroups(); ++i) {
+            const auto group = schema->getGroup(i);
+            if (!group->isFlat()) {
+                estimate *= group->getMultiplier();
             }
         }
-        EXPECT_TRUE(conn->query("COMMIT")->isSuccess());
         return estimate;
+    }
+
+    // Rows EXPLAIN LOGICAL shows for `query`: the estimate of the optimized plan's root.
+    common::cardinality_t getExplainEstimate(const std::string& query) {
+        const auto plan = TestRunner::getLogicalPlan("EXPLAIN LOGICAL " + query, *conn);
+        return plan->getLastOperator()->getChild(0)->getFlatCardinality();
     }
 
     double getActual(const std::string& query) {
@@ -138,6 +134,25 @@ TEST_F(QErrorTest, LdbcShapes) {
     }
     if (HasFailure()) {
         ADD_FAILURE() << table;
+    }
+}
+
+// EXPLAIN LOGICAL estimates DISTINCT, UNION ALL and LIMIT. The planner does not: a DISTINCT and
+// a LIMIT have their input's estimate there, and a UNION ALL has 1. These are the rows EXPLAIN
+// LOGICAL shows for the shapes whose result that changes.
+static const std::unordered_map<std::string, common::cardinality_t> EXPLAIN_ONLY_ESTIMATES = {
+    {"DISTINCT", 4}, {"UNION ALL", 15278}, {"ORDER BY LIMIT feeding a MATCH", 92}};
+
+TEST_F(QErrorTest, ExplainLogicalShowsPlannerEstimates) {
+    for (const auto& shape : SHAPES) {
+        const auto planned = static_cast<common::cardinality_t>(getEstimate(shape.query));
+        const auto explainOnly = EXPLAIN_ONLY_ESTIMATES.find(shape.name);
+        if (explainOnly == EXPLAIN_ONLY_ESTIMATES.end()) {
+            EXPECT_EQ(getExplainEstimate(shape.query), planned) << shape.name;
+        } else {
+            EXPECT_NE(explainOnly->second, planned) << shape.name;
+            EXPECT_EQ(getExplainEstimate(shape.query), explainOnly->second) << shape.name;
+        }
     }
 }
 

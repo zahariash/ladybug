@@ -560,6 +560,7 @@ std::shared_ptr<LogicalOperator> FilterPushDownOptimizer::visitHashJoinReplace(
         }
         }
     }
+    const bool filtersBuildSide = !buildPSet.isEmpty();
     auto probeOptimizer =
         FilterPushDownOptimizer(context, cardinalityEstimator, std::move(probePSet));
     op->setChild(0, probeOptimizer.visitOperator(op->getChild(0)));
@@ -616,6 +617,11 @@ std::shared_ptr<LogicalOperator> FilterPushDownOptimizer::visitHashJoinReplace(
     if (addedJoinCondition && cardinalityEstimator != nullptr) {
         op->setCardinality(cardinalityEstimator->estimateHashJoin(join.getJoinConditions(),
             join.getJoinType(), *op->getChild(0), *op->getChild(1)));
+    }
+    // The paths of a recursive pattern were estimated from the plan of their source node without
+    // this filter and for the one join key.
+    if (filtersBuildSide || addedJoinCondition) {
+        join.setRecursivePatternJoin(false);
     }
     predicateSet = std::move(remainingPSet);
     return finishPushDown(op);

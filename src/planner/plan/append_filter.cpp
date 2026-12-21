@@ -20,9 +20,7 @@ void Planner::appendFilter(const std::shared_ptr<Expression>& predicate, Logical
     appendFlattens(filter->getGroupsPosToFlatten(), plan);
     filter->setChild(0, plan.getLastOperator());
     filter->computeFactorizedSchema();
-    // estimate cardinality
-    filter->setCardinality(
-        cardinalityEstimator.estimateFilter(plan.getLastOperatorRef(), *predicate));
+    filter->setCardinality(cardinalityEstimator.estimate(*filter));
     plan.setLastOperator(std::move(filter));
 }
 

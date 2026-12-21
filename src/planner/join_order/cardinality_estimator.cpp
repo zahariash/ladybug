@@ -16,8 +16,15 @@
 #include "main/client_context.h"
 #include "main/database_manager.h"
 #include "planner/join_order/join_order_util.h"
+#include "planner/operator/extend/logical_extend.h"
 #include "planner/operator/logical_aggregate.h"
+#include "planner/operator/logical_distinct.h"
+#include "planner/operator/logical_filter.h"
+#include "planner/operator/logical_flatten.h"
 #include "planner/operator/logical_hash_join.h"
+#include "planner/operator/logical_intersect.h"
+#include "planner/operator/logical_limit.h"
+#include "planner/operator/logical_order_by.h"
 #include "planner/operator/scan/logical_scan_node_table.h"
 #include "storage/partition_storage_registry.h"
 #include "storage/stats/planner_stats.h"
@@ -203,19 +210,23 @@ uint64_t CardinalityEstimator::estimateAggregate(const LogicalAggregate& op) con
     if (op.getKeys().empty()) {
         return 1;
     }
-    // Output rows = number of distinct key combinations, bounded above by both the input
-    // rows and the product of per-key domains. Any key with an unknown domain falls back
-    // to the input cardinality (previous behavior).
-    const auto childCard = static_cast<double>(op.getChild(0)->getCardinality());
+    return estimateNumGroups(op.getKeys(), *op.getChild(0));
+}
+
+// The number of distinct key combinations, bounded above by both the input rows and the product
+// of per-key domains. Any key with an unknown domain falls back to the input cardinality.
+cardinality_t CardinalityEstimator::estimateNumGroups(const expression_vector& keys,
+    const LogicalOperator& childOp) const {
+    const auto childCard = static_cast<double>(childOp.getCardinality());
     auto domainProduct = 1.0;
-    for (auto& key : op.getKeys()) {
+    for (auto& key : keys) {
         auto domain = getGroupKeyDomain(*key);
         if (!domain.has_value()) {
-            return op.getChild(0)->getCardinality();
+            return childOp.getCardinality();
         }
         domainProduct *= static_cast<double>(domain.value());
         if (domainProduct >= childCard) {
-            return op.getChild(0)->getCardinality();
+            return childOp.getCardinality();
         }
     }
     return atLeastOne(static_cast<cardinality_t>(std::min(domainProduct, childCard)));
@@ -280,19 +291,19 @@ uint64_t CardinalityEstimator::estimateCrossProduct(const LogicalOperator& probe
     return atLeastOne(probeOp.getCardinality() * buildOp.getCardinality());
 }
 
-uint64_t CardinalityEstimator::estimateIntersect(const expression_vector& joinNodeIDs,
-    const LogicalOperator& probeOp, const std::vector<LogicalOperator*>& buildOps) const {
+uint64_t CardinalityEstimator::estimateIntersect(const LogicalOperator& op) const {
+    const auto& probeOp = *op.getChild(0);
     // Formula 1: treat intersect as a Filter on probe side.
     uint64_t estCardinality1 =
         probeOp.getCardinality() * PlannerKnobs::NON_EQUALITY_PREDICATE_SELECTIVITY;
     // Formula 2: assume independence on join conditions.
     cardinality_t denominator = 1u;
-    for (auto& joinNodeID : joinNodeIDs) {
+    for (auto& joinNodeID : op.constCast<LogicalIntersect>().getKeyNodeIDs()) {
         denominator *= getNodeIDDom(joinNodeID->getUniqueName());
     }
     auto numerator = probeOp.getCardinality();
-    for (auto& buildOp : buildOps) {
-        numerator *= buildOp->getCardinality();
+    for (auto i = 1u; i < op.getNumChildren(); ++i) {
+        numerator *= op.getChild(i)->getCardinality();
     }
     auto estCardinality2 = numerator / atLeastOne(denominator);
     // Pick minimum between the two formulas.
@@ -735,6 +746,152 @@ uint64_t CardinalityEstimator::estimateFilter(const LogicalOperator& childPlan,
         return atLeastOne(
             childPlan.getCardinality() * PlannerKnobs::NON_EQUALITY_PREDICATE_SELECTIVITY);
     }
+}
+
+static cardinality_t skipAndLimit(cardinality_t cardinality, const Expression* skipNum,
+    const Expression* limitNum) {
+    if (skipNum != nullptr && ExpressionUtil::canEvaluateAsLiteral(*skipNum)) {
+        const auto skip = ExpressionUtil::evaluateAsSkipLimit(*skipNum);
+        cardinality = cardinality > skip ? cardinality - skip : 0;
+    }
+    if (limitNum != nullptr && ExpressionUtil::canEvaluateAsLiteral(*limitNum)) {
+        cardinality = std::min(cardinality, ExpressionUtil::evaluateAsSkipLimit(*limitNum));
+    }
+    return atLeastOne(cardinality);
+}
+
+static cardinality_t sumOfFlatChildren(const LogicalOperator& op) {
+    cardinality_t result = 0;
+    for (auto i = 0u; i < op.getNumChildren(); ++i) {
+        result += op.getChild(i)->getFlatCardinality();
+    }
+    return result;
+}
+
+bool CardinalityEstimator::isEstimatedInFlatRows(const LogicalOperator& op) {
+    return op.getOperatorType() == LogicalOperatorType::LIMIT ||
+           op.getOperatorType() == LogicalOperatorType::ORDER_BY ||
+           op.getOperatorType() == LogicalOperatorType::UNION_ALL;
+}
+
+cardinality_t CardinalityEstimator::estimate(const LogicalOperator& op) const {
+    switch (op.getOperatorType()) {
+    case LogicalOperatorType::SCAN_NODE_TABLE:
+        return estimateScanNode(op);
+    case LogicalOperatorType::FILTER:
+        return estimateFilter(*op.getChild(0), *op.constCast<LogicalFilter>().getPredicate());
+    case LogicalOperatorType::FLATTEN:
+        return estimateFlatten(*op.getChild(0), op.constCast<LogicalFlatten>().getGroupPos());
+    // The fan-out of an extend is the multiplier of its neighbour group.
+    case LogicalOperatorType::EXTEND:
+    case LogicalOperatorType::PACKED_EXTEND:
+        return op.getChild(0)->getCardinality();
+    case LogicalOperatorType::HASH_JOIN: {
+        const auto& join = op.constCast<LogicalHashJoin>();
+        if (join.isRecursivePatternJoin()) {
+            return join.getChild(0)->getCardinality();
+        }
+        return estimateHashJoin(join.getJoinConditions(), join.getJoinType(), *join.getChild(0),
+            *join.getChild(1));
+    }
+    case LogicalOperatorType::CROSS_PRODUCT:
+        return estimateCrossProduct(*op.getChild(0), *op.getChild(1));
+    case LogicalOperatorType::INTERSECT:
+        return estimateIntersect(op);
+    case LogicalOperatorType::AGGREGATE: {
+        const auto& aggregate = op.constCast<LogicalAggregate>();
+        return aggregate.isCardinalityLocked() ? op.getCardinality() : estimateAggregate(aggregate);
+    }
+    case LogicalOperatorType::DISTINCT:
+        return estimateNumGroups(op.constCast<LogicalDistinct>().getKeys(), *op.getChild(0));
+    // In flat rows, see isEstimatedInFlatRows.
+    case LogicalOperatorType::LIMIT: {
+        const auto& limit = op.constCast<LogicalLimit>();
+        return skipAndLimit(op.getChild(0)->getFlatCardinality(), limit.getSkipNum().get(),
+            limit.getLimitNum().get());
+    }
+    case LogicalOperatorType::ORDER_BY: {
+        const auto& orderBy = op.constCast<LogicalOrderBy>();
+        return skipAndLimit(op.getChild(0)->getFlatCardinality(), orderBy.getSkipNum().get(),
+            orderBy.getLimitNum().get());
+    }
+    case LogicalOperatorType::UNION_ALL:
+        return sumOfFlatChildren(op);
+    // The planner estimates a recursive pattern from the plan of its source node, which is not
+    // among these operators' children, and sets the estimate on the path probe. The recursive
+    // extend below it has none.
+    case LogicalOperatorType::PATH_PROPERTY_PROBE:
+    case LogicalOperatorType::RECURSIVE_EXTEND:
+        return op.getCardinality();
+    case LogicalOperatorType::ACCUMULATE:
+    case LogicalOperatorType::ALTER:
+    case LogicalOperatorType::ANALYZE:
+    case LogicalOperatorType::ATTACH_DATABASE:
+    case LogicalOperatorType::COPY_FROM:
+    case LogicalOperatorType::COPY_TO:
+    case LogicalOperatorType::COUNT_ANTI_EDGE_CHAIN:
+    case LogicalOperatorType::COUNT_EXTEND_CHAIN:
+    case LogicalOperatorType::COUNT_REL_TABLE:
+    case LogicalOperatorType::CREATE_GRAPH:
+    case LogicalOperatorType::CREATE_INDEX:
+    case LogicalOperatorType::CREATE_MACRO:
+    case LogicalOperatorType::CREATE_SEQUENCE:
+    case LogicalOperatorType::CREATE_TABLE:
+    case LogicalOperatorType::CREATE_TYPE:
+    case LogicalOperatorType::CREATE_CONSTRAINT:
+    case LogicalOperatorType::DELETE:
+    case LogicalOperatorType::DETACH_DATABASE:
+    case LogicalOperatorType::DROP:
+    case LogicalOperatorType::DROP_CONSTRAINT:
+    case LogicalOperatorType::DUMMY_SCAN:
+    case LogicalOperatorType::DUMMY_SINK:
+    case LogicalOperatorType::EMPTY_RESULT:
+    case LogicalOperatorType::EXPLAIN:
+    case LogicalOperatorType::EXPRESSIONS_SCAN:
+    case LogicalOperatorType::EXTENSION:
+    case LogicalOperatorType::EXPORT_DATABASE:
+    case LogicalOperatorType::GROUPED_REACHABLE_COUNT:
+    case LogicalOperatorType::IMPORT_DATABASE:
+    case LogicalOperatorType::INDEX_LOOK_UP:
+    case LogicalOperatorType::INSERT:
+    case LogicalOperatorType::MERGE:
+    case LogicalOperatorType::MULTIPLICITY_REDUCER:
+    case LogicalOperatorType::NODE_LABEL_FILTER:
+    case LogicalOperatorType::NOOP:
+    case LogicalOperatorType::PARTITIONER:
+    case LogicalOperatorType::PROJECTION:
+    case LogicalOperatorType::QUERY_PRIMARY_KEY_LOOKUP:
+    case LogicalOperatorType::REACHABLE_COUNT:
+    case LogicalOperatorType::REL_DEGREE_TABLE:
+    case LogicalOperatorType::SEMI_MASKER:
+    case LogicalOperatorType::SET_PROPERTY:
+    case LogicalOperatorType::STANDALONE_CALL:
+    case LogicalOperatorType::TABLE_FUNCTION_CALL:
+    case LogicalOperatorType::TRANSACTION:
+    case LogicalOperatorType::UNWIND:
+    case LogicalOperatorType::USE_DATABASE:
+    case LogicalOperatorType::USE_GRAPH:
+    case LogicalOperatorType::EXTENSION_CLAUSE:
+    case LogicalOperatorType::UNWIND_DEDUPLICATE:
+        return op.getNumChildren() == 1 ? op.getChild(0)->getCardinality() : op.getCardinality();
+    }
+    UNREACHABLE_CODE;
+}
+
+double CardinalityEstimator::getNbrGroupMultiplier(const LogicalOperator& extend,
+    double extensionRate) {
+    // A PACKED_EXTEND leaves the bound group unflat, with its multiplier.
+    if (extend.getOperatorType() == LogicalOperatorType::PACKED_EXTEND) {
+        return extensionRate;
+    }
+    // An EXTEND flattens an unflat bound group in its schema without a FLATTEN operator, which
+    // would drop that group's multiplier, an earlier hop's fan-out. Carry it into the neighbour
+    // group's multiplier, so flat estimates (card * multipliers: FLATTEN, join keys, lookup
+    // probes) still count it. A flat bound group's multiplier is already counted, by a FLATTEN
+    // or an earlier extend from the same node.
+    const auto boundNodeID = extend.constCast<LogicalExtend>().getBoundNode()->getInternalID();
+    const auto boundGroup = extend.getChild(0)->getSchema()->getGroup(boundNodeID);
+    return boundGroup->isFlat() ? extensionRate : extensionRate * boundGroup->getMultiplier();
 }
 
 uint64_t CardinalityEstimator::getNumNodes(const Transaction*,

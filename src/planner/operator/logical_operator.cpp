@@ -207,6 +207,10 @@ common::cardinality_t LogicalOperator::getFlatCardinality() const {
             result *= group->getMultiplier();
         }
     }
+    // Multipliers below one can take the product below one row.
+    if (result < 1 && cardinality > 0) {
+        return 1;
+    }
     constexpr auto maxCardinality = std::numeric_limits<common::cardinality_t>::max();
     return result >= static_cast<double>(maxCardinality) ?
                maxCardinality :
