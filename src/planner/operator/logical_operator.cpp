@@ -1,5 +1,7 @@
 #include "planner/operator/logical_operator.h"
 
+#include <limits>
+
 #include "common/exception/runtime.h"
 #include "planner/operator/operator_properties.h"
 
@@ -192,6 +194,23 @@ bool LogicalOperator::hasUpdateRecursive() {
         }
     }
     return false;
+}
+
+common::cardinality_t LogicalOperator::getFlatCardinality() const {
+    if (schema == nullptr) {
+        return cardinality;
+    }
+    auto result = static_cast<double>(cardinality);
+    for (auto i = 0u; i < schema->getNumGroups(); ++i) {
+        const auto group = schema->getGroup(i);
+        if (!group->isFlat()) {
+            result *= group->getMultiplier();
+        }
+    }
+    constexpr auto maxCardinality = std::numeric_limits<common::cardinality_t>::max();
+    return result >= static_cast<double>(maxCardinality) ?
+               maxCardinality :
+               static_cast<common::cardinality_t>(result);
 }
 
 std::string LogicalOperator::toString(uint64_t depth) const {
