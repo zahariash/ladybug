@@ -518,6 +518,27 @@ TEST_F(CardinalityTest, UncommittedInsertAfterDropKeepsPlannerEstimates) {
     ASSERT_TRUE(conn->query("ROLLBACK")->isSuccess());
 }
 
+TEST_F(CardinalityTest, NegatedPredicates) {
+    // 1,000 rows: a holds 10 values evenly (11 by the statistics), one holds one value.
+    ASSERT_TRUE(conn->query("CREATE NODE TABLE EstNot(id INT64 PRIMARY KEY, a INT64, one INT64)")
+                    ->isSuccess());
+    ASSERT_TRUE(conn->query("COPY EstNot FROM (UNWIND range(1, 1000) AS i RETURN i, i % 10, 7)")
+                    ->isSuccess());
+    expectFilterEstimateNear("EstNot", "u.a <> 3", 905, 6);
+    expectFilterEstimateNear("EstNot", "u.id <> 3", 999, 1);
+    expectFilterEstimateNear("EstNot", "NOT u.a = 3", 905, 6);
+    expectFilterEstimateNear("EstNot", "NOT u.a > 5", 550, 150);
+    // Whether a constant is the column's one value is unknown: the default share stays.
+    expectFilterEstimate("EstNot", "u.one <> 7", 100);
+    expectFilterEstimate("EstNot", "NOT u.one = 7", 100);
+    // The negation of a guessed share stays a guess.
+    expectFilterEstimate("EstNot", "u.a + 1 <> 3", 100);
+    expectFilterEstimate("EstNot", "NOT u.a + 1 = 3", 100);
+    expectFilterEstimate("EstNot", "NOT (u.a = 3 OR u.a = 4)", 100);
+    expectFilterEstimate("EstNot", "NOT u.a IN [3, 4]", 100);
+    expectFilterEstimate("EstNot", "id(u) <> id(u)", 100);
+}
+
 TEST_F(CardinalityTest, TestPopulatedAfterOptimizations) {
     // Filter push down
     auto plan = getRoot("EXPLAIN LOGICAL MATCH (a:person)-[e]->(b) "

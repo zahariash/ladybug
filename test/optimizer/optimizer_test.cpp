@@ -2899,6 +2899,24 @@ TEST_F(AntiEdgeChainStorageGateTest, SkipsIcebugDiskTables) {
         planner::LogicalOperatorType::COUNT_ANTI_EDGE_CHAIN));
 }
 
+class LsqbOptimizerTest : public OptimizerTest {
+public:
+    std::string getInputDir() override {
+        return TestHelper::appendLbugRootPath("dataset/lsqb-sf01/");
+    }
+};
+
+// The rewrite matches one join order, so it depends on the estimates of this query's filters.
+TEST_F(LsqbOptimizerTest, AntiEdgeChainCountFires) {
+    auto plan = getRoot("EXPLAIN LOGICAL MATCH (person1:Person)-[:Person_knows_Person]-"
+                        "(person2:Person)-[:Person_knows_Person]-(person3:Person)"
+                        "-[:Person_hasInterest_Tag]->(tag:Tag) "
+                        "WHERE NOT EXISTS {MATCH (person1)-[:Person_knows_Person]-(person3)} "
+                        "AND id(person1) <> id(person3) RETURN count(*)");
+    ASSERT_TRUE(hasOperatorType(plan->getLastOperator().get(),
+        planner::LogicalOperatorType::COUNT_ANTI_EDGE_CHAIN));
+}
+
 // Icebug-disk tables carry a default hash index that does not enforce the key of their files, so
 // their key column may repeat a value.
 TEST_F(AntiEdgeChainStorageGateTest, CountPrimaryKeyKeepsIcebugDiskKey) {
