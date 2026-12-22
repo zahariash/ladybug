@@ -1,5 +1,6 @@
 #include "optimizer/acc_hash_join_optimizer.h"
 
+#include <optional>
 #include <unordered_set>
 
 #include "binder/expression/expression_util.h"
@@ -204,10 +205,38 @@ static bool subPlanContainsLimit(LogicalOperator* root) {
     return false;
 }
 
+// The rows `root` returns at most when a LIMIT with a literal limit ends it. Limits above one
+// vector do not count: the scan of a larger materialized probe side runs in parallel and loses
+// the order of an ORDER BY below it.
+static std::optional<cardinality_t> getRowCap(const LogicalOperator& root) {
+    auto op = &root;
+    while (op->getOperatorType() == LogicalOperatorType::PROJECTION) {
+        op = op->getChild(0).get();
+    }
+    if (op->getOperatorType() != LogicalOperatorType::LIMIT) {
+        return std::nullopt;
+    }
+    const auto limit = op->constCast<LogicalLimit>().getLimitNum();
+    if (limit == nullptr || limit->expressionType != ExpressionType::LITERAL) {
+        return std::nullopt;
+    }
+    const auto cap = ExpressionUtil::evaluateAsSkipLimit(*limit);
+    return cap <= DEFAULT_VECTOR_CAPACITY ? std::optional<cardinality_t>{cap} : std::nullopt;
+}
+
+static cardinality_t getProbeCardinality(const LogicalOperator& probeRoot) {
+    const auto cap = getRowCap(probeRoot);
+    return cap ? std::min<cardinality_t>(probeRoot.getCardinality(), *cap) :
+                 probeRoot.getCardinality();
+}
+
 static bool isProbeSideQualified(LogicalOperator* probeRoot) {
     if (probeRoot->getOperatorType() == LogicalOperatorType::ACCUMULATE) {
         // No Acc hash join if probe side has already been accumulated. This can be solved.
         return false;
+    }
+    if (getRowCap(*probeRoot)) {
+        return true;
     }
     // A rel-scan rooted at EXTEND/PACKED_EXTEND is bounded by the edges it walks and is
     // selective enough to seed a probe-to-build semi-mask, even when it has no predicate.
@@ -379,7 +408,7 @@ static bool tryProbeToBuildHJSIP(LogicalOperator* op) {
     // LimitPushDownOptimizer has already pushed eligible LIMITs onto the probe side and lowered
     // its cardinality accordingly, so capped probes pass this comparison naturally.
     // Planner::tryPlanLookupJoin relies on this condition for correlated node rescans.
-    if (hashJoin.getChild(0)->getCardinality() >= hashJoin.getChild(1)->getCardinality()) {
+    if (getProbeCardinality(*hashJoin.getChild(0)) >= hashJoin.getChild(1)->getCardinality()) {
         return false;
     }
     auto probeRoot = hashJoin.getChild(0);
