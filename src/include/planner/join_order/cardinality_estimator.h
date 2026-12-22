@@ -57,9 +57,9 @@ public:
     }
 
     // The cardinality of `op`: from its children's where a rule exists, otherwise the one it
-    // has. The planner's append functions for scans, filters, flattens, extends, joins and
-    // aggregates set it on their operator; EXPLAIN LOGICAL sets it on every operator of the
-    // optimized plan.
+    // has. The planner sets it on the scans, filters, flattens, extends, joins, aggregates,
+    // DISTINCT and UNION ALL operators it builds; EXPLAIN LOGICAL sets it on every operator of
+    // the optimized plan.
     cardinality_t estimate(const LogicalOperator& op) const;
     // Sets estimate(op) on `op`, whose children are attached and whose schema is computed. SKIP
     // and LIMIT count flat rows, and the inputs of a UNION ALL differ in their multipliers, so

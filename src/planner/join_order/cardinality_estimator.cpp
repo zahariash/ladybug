@@ -761,9 +761,11 @@ static cardinality_t skipAndLimit(cardinality_t cardinality, const Expression* s
 }
 
 static cardinality_t sumOfFlatChildren(const LogicalOperator& op) {
+    constexpr auto maxCardinality = std::numeric_limits<cardinality_t>::max();
     cardinality_t result = 0;
     for (auto i = 0u; i < op.getNumChildren(); ++i) {
-        result += op.getChild(i)->getFlatCardinality();
+        const auto flat = op.getChild(i)->getFlatCardinality();
+        result = flat > maxCardinality - result ? maxCardinality : result + flat;
     }
     return result;
 }

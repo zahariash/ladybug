@@ -1085,6 +1085,29 @@ TEST_F(CardinalityTest, PlannerEstimatesDistinctCorrelatedNodes) {
         8u);
 }
 
+// A UNION ALL returns the rows of its inputs: 8 persons or their 14 knows edges, which stay
+// packed below it, and 3 organisations.
+TEST_F(CardinalityTest, PlannerEstimatesUnionAll) {
+    const std::string organisations = "UNION ALL MATCH (o:organisation) RETURN o.ID, o.ID";
+    EXPECT_EQ(getPlannerEstimate(*conn, "MATCH (p:person) RETURN p.ID, p.ID " + organisations,
+                  planner::LogicalOperatorType::UNION_ALL),
+        11u);
+    EXPECT_EQ(getPlannerEstimate(*conn,
+                  "MATCH (a:person)-[:knows]->(b:person) RETURN a.ID, b.ID " + organisations,
+                  planner::LogicalOperatorType::UNION_ALL),
+        17u);
+}
+
+// A plain UNION is a DISTINCT over the UNION ALL. The union counts its 17 rows with the fan-out
+// of the edges, so the FLATTEN below the DISTINCT does not count that fan-out again.
+TEST_F(CardinalityTest, PlannerEstimatesUnion) {
+    EXPECT_EQ(getPlannerEstimate(*conn,
+                  "MATCH (a:person)-[:knows]->(b:person) RETURN a.ID, b.ID "
+                  "UNION MATCH (o:organisation) RETURN o.ID, o.ID",
+                  planner::LogicalOperatorType::DISTINCT),
+        17u);
+}
+
 TEST_F(CardinalityTest, ExplainLogicalEstimatesSkipAndLimit) {
     auto expectEstimate = [&](const std::string& tail, planner::LogicalOperatorType type,
                               common::cardinality_t expected) {
