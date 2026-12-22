@@ -7,7 +7,6 @@
 #include "binder/expression_visitor.h"
 #include "main/client_context.h"
 #include "planner/operator/logical_aggregate.h"
-#include "planner/operator/logical_distinct.h"
 #include "planner/operator/logical_hash_join.h"
 #include "planner/operator/logical_unwind.h"
 #include "planner/operator/scan/logical_query_primary_key_lookup.h"
@@ -366,12 +365,7 @@ bool Planner::tryPlanPropertySeededChain(const QueryGraphCollection& queryGraphC
             payloads.push_back(expr);
         }
     }
-    auto distinct = std::make_shared<LogicalDistinct>(distinctKeys, leftPlan.getLastOperator());
-    distinct->setPayloads(std::move(payloads));
-    appendFlattens(distinct->getGroupsPosToFlatten(), leftPlan);
-    distinct->setChild(0, leftPlan.getLastOperator());
-    distinct->computeFactorizedSchema();
-    leftPlan.setLastOperator(distinct);
+    appendDistinct(distinctKeys, leftPlan, std::move(payloads));
     // PK lookup of the seed node keyed by the unwound values.
     appendFlattens(leftPlan.getSchema()->getGroupsPosInScope(), leftPlan);
     auto seedProps = getProperties(*seedNode);

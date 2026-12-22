@@ -52,7 +52,7 @@ static const std::vector<Shape> SHAPES = {
         "MATCH (f:Forum)-[m:hasMember]->(p:Person) WHERE m.joinDate > 20120601000000000 "
         "RETURN p.id",
         4.5},
-    {"DISTINCT", "MATCH (p:Post) RETURN DISTINCT p.browserUsed", 29000},
+    {"DISTINCT", "MATCH (p:Post) RETURN DISTINCT p.browserUsed", 1.4},
     {"UNION ALL", "MATCH (p:Person) RETURN p.id UNION ALL MATCH (f:Forum) RETURN f.id", 17000},
     {"ORDER BY LIMIT feeding a MATCH",
         "MATCH (p:Person) WITH p ORDER BY p.id LIMIT 10 MATCH (p)-[:knows]->(b:Person) "
@@ -137,11 +137,11 @@ TEST_F(QErrorTest, LdbcShapes) {
     }
 }
 
-// EXPLAIN LOGICAL estimates DISTINCT, UNION ALL and LIMIT. The planner does not: a DISTINCT and
-// a LIMIT have their input's estimate there, and a UNION ALL has 1. These are the rows EXPLAIN
-// LOGICAL shows for the shapes whose result that changes.
+// EXPLAIN LOGICAL estimates UNION ALL and LIMIT. The planner does not: a LIMIT has its input's
+// estimate there, and a UNION ALL has 1. These are the rows EXPLAIN LOGICAL shows for the shapes
+// whose result that changes.
 static const std::unordered_map<std::string, common::cardinality_t> EXPLAIN_ONLY_ESTIMATES = {
-    {"DISTINCT", 4}, {"UNION ALL", 15278}, {"ORDER BY LIMIT feeding a MATCH", 92}};
+    {"UNION ALL", 15278}, {"ORDER BY LIMIT feeding a MATCH", 92}};
 
 TEST_F(QErrorTest, ExplainLogicalShowsPlannerEstimates) {
     for (const auto& shape : SHAPES) {

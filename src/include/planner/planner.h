@@ -505,7 +505,8 @@ public:
 
     void appendTableFunctionCall(const binder::BoundTableScanInfo& info, LogicalPlan& plan);
 
-    void appendDistinct(const binder::expression_vector& keys, LogicalPlan& plan);
+    void appendDistinct(const binder::expression_vector& keys, LogicalPlan& plan,
+        binder::expression_vector payloads = {});
 
     const CardinalityEstimator& getCardinalityEstimator() const { return cardinalityEstimator; }
     CardinalityEstimator& getCardinliatyEstimatorUnsafe() { return cardinalityEstimator; }
