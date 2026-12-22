@@ -1,5 +1,6 @@
 #include "planner/join_order/cardinality_estimator.h"
 
+#include <algorithm>
 #include <cmath>
 
 #include "binder/expression/expression_util.h"
@@ -944,6 +945,12 @@ uint64_t CardinalityEstimator::getNumNodes(const Transaction*,
     return atLeastOne(numNodes);
 }
 
+bool CardinalityEstimator::hasStorageStats(const std::vector<table_id_t>& tableIDs) const {
+    return std::ranges::all_of(tableIDs, [&](table_id_t tableID) {
+        return tableStats.contains(tableID) && tableStats.at(tableID).storageStats.has_value();
+    });
+}
+
 static storage::Table* tryGetTableFromAnyStorageManager(main::ClientContext* context,
     common::table_id_t tableID) {
     try {
@@ -1018,28 +1025,33 @@ double CardinalityEstimator::getExtensionRate(const RelExpression& rel,
     default:
         UNREACHABLE_CODE;
     }
-    const auto numRels = static_cast<double>(getNumRels(transaction, rel.getInnerRelTableIDs()));
-    switch (rel.getRelType()) {
-    case QueryRelType::NON_RECURSIVE: {
+    if (rel.getRelType() == QueryRelType::NON_RECURSIVE) {
         return oneHopExtensionRate;
     }
+    const auto numRels = static_cast<double>(getNumRels(transaction, rel.getInnerRelTableIDs()));
+    const auto walkRate = std::min(
+        oneHopExtensionRate * std::max<uint16_t>(rel.getRecursiveInfo()->bindData->upperBound, 1),
+        numRels);
+    switch (rel.getRelType()) {
     case QueryRelType::VARIABLE_LENGTH_WALK:
     case QueryRelType::VARIABLE_LENGTH_TRAIL:
-    case QueryRelType::VARIABLE_LENGTH_ACYCLIC: {
-        auto rate = oneHopExtensionRate *
-                    std::max<uint16_t>(rel.getRecursiveInfo()->bindData->upperBound, 1);
-        rate = std::min(rate, numRels);
-        return rate * context->getClientConfig()->recursivePatternCardinalityScaleFactor;
+    case QueryRelType::VARIABLE_LENGTH_ACYCLIC:
+    case QueryRelType::ALL_SHORTEST:
+    case QueryRelType::ALL_WEIGHTED_SHORTEST: {
+        return walkRate * context->getClientConfig()->recursivePatternCardinalityScaleFactor;
     }
     case QueryRelType::SHORTEST:
-    case QueryRelType::ALL_SHORTEST:
-    case QueryRelType::WEIGHTED_SHORTEST:
-    case QueryRelType::ALL_WEIGHTED_SHORTEST: {
-        auto rate = std::min<double>(
-            oneHopExtensionRate *
-                std::max<uint16_t>(rel.getRecursiveInfo()->bindData->upperBound, 1),
-            numRels);
-        return rate * context->getClientConfig()->recursivePatternCardinalityScaleFactor;
+    case QueryRelType::WEIGHTED_SHORTEST: {
+        const auto rate =
+            walkRate * context->getClientConfig()->recursivePatternCardinalityScaleFactor;
+        const auto& nbrNode = rel.getSrcNodeName() == boundNode.getUniqueName() ?
+                                  *rel.getDstNode() :
+                                  *rel.getSrcNode();
+        if (!hasStorageStats(nbrNode.getTableIDs())) {
+            return rate;
+        }
+        // One path per destination at most, whatever recursive_pattern_factor says.
+        return std::min(rate, static_cast<double>(getNumNodes(transaction, nbrNode.getTableIDs())));
     }
     default:
         UNREACHABLE_CODE;
