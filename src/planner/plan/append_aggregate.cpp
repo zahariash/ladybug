@@ -18,7 +18,7 @@ void Planner::appendAggregate(const expression_vector& expressionsToGroupBy,
     appendFlattens(aggregate->getGroupsPosToFlatten(), plan);
     aggregate->setChild(0, plan.getLastOperator());
     aggregate->computeFactorizedSchema();
-    aggregate->setCardinality(cardinalityEstimator.estimateAggregate(*aggregate));
+    aggregate->setCardinality(cardinalityEstimator.estimate(*aggregate));
     plan.setLastOperator(std::move(aggregate));
 }
 

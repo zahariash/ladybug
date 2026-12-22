@@ -53,6 +53,13 @@ public:
     SIPInfo& getSIPInfoUnsafe() { return sipInfo; }
     SIPInfo getSIPInfo() const { return sipInfo; }
 
+    // True for the join of a recursive pattern's paths, on the probe side, with the plan of their
+    // source node, as the planner built it. The estimate of the paths is derived from that plan,
+    // so the join keeps its probe side's cardinality. Whoever filters the build side or changes
+    // the join conditions clears it, as filter push-down does. Propagated by copy().
+    void setRecursivePatternJoin(bool value) { recursivePatternJoin = value; }
+    bool isRecursivePatternJoin() const { return recursivePatternJoin; }
+
     std::unique_ptr<LogicalOperator> copy() override;
 
     // Flat probe side key group in either of the following two cases:
@@ -72,6 +79,7 @@ private:
     std::shared_ptr<binder::Expression> mark; // when joinType is Mark or Left
     bool matchNullKeys = false;
     SIPInfo sipInfo;
+    bool recursivePatternJoin = false;
 };
 
 } // namespace planner

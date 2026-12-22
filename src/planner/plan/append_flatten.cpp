@@ -15,8 +15,9 @@ void Planner::appendFlattenIfNecessary(f_group_pos groupPos, LogicalPlan& plan) 
     if (group->isFlat()) {
         return;
     }
-    auto flatten = make_shared<LogicalFlatten>(groupPos, plan.getLastOperator(),
-        cardinalityEstimator.estimateFlatten(plan.getLastOperatorRef(), groupPos));
+    auto flatten =
+        make_shared<LogicalFlatten>(groupPos, plan.getLastOperator(), 0 /* cardinality */);
+    flatten->setCardinality(cardinalityEstimator.estimate(*flatten));
     flatten->computeFactorizedSchema();
     plan.setLastOperator(std::move(flatten));
 }

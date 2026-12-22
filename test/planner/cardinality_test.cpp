@@ -14,6 +14,7 @@
 #include "main/client_context.h"
 #include "planner/operator/logical_hash_join.h"
 #include "planner/operator/logical_plan_util.h"
+#include "planner_plan.h"
 #include "storage/buffer_manager/memory_manager.h"
 #include "storage/storage_manager.h"
 #include "storage/table/rel_table.h"
@@ -182,8 +183,12 @@ TEST_F(CardinalityTest, TestOperators) {
         auto* extendOp =
             getOpWithType(plan->getLastOperator().get(), planner::LogicalOperatorType::EXTEND);
         ASSERT_NE(nullptr, extendOp);
+        // An extend keeps its input's cardinality. Its fan-out is the multiplier of the
+        // neighbour group, which the flat estimate counts.
+        static constexpr auto numPersons = 8;
         static constexpr auto numRelsInKnows = 14;
-        EXPECT_EQ(numRelsInKnows, extendOp->getCardinality());
+        EXPECT_EQ(numPersons, extendOp->getCardinality());
+        EXPECT_EQ(numRelsInKnows, extendOp->getFlatCardinality());
 
         auto* joinOp =
             getOpWithType(plan->getLastOperator().get(), planner::LogicalOperatorType::HASH_JOIN);
@@ -896,11 +901,16 @@ static void collectHashJoins(planner::LogicalOperator* op, common::JoinType join
     }
 }
 
-static uint64_t getJoinCardinality(planner::LogicalPlan& plan, common::JoinType joinType) {
+static planner::LogicalOperator* getJoin(planner::LogicalPlan& plan, common::JoinType joinType) {
     std::vector<planner::LogicalOperator*> joins;
     collectHashJoins(plan.getLastOperator().get(), joinType, joins);
     EXPECT_EQ(joins.size(), 1u);
-    return joins.empty() ? 0 : joins[0]->getCardinality();
+    return joins.empty() ? nullptr : joins[0];
+}
+
+static uint64_t getJoinCardinality(planner::LogicalPlan& plan, common::JoinType joinType) {
+    const auto* join = getJoin(plan, joinType);
+    return join == nullptr ? 0 : join->getCardinality();
 }
 
 // The plain plan carries the estimate appendHashJoin set while planning, EXPLAIN LOGICAL the
@@ -913,11 +923,14 @@ TEST_F(CardinalityTest, LeftJoinKeepsProbeCardinality) {
                              "(a)-[:knows]->(b:person) WHERE b.ID = 0 RETURN a.ID, b.ID");
         EXPECT_EQ(getJoinCardinality(*selective, common::JoinType::LEFT), 8u) << prefix;
     }
-    // The 14 matches outnumber the 8 persons, so the inner-join estimate stands. Planning keeps
-    // that fan-out in the neighbour group's multiplier, so only the flat re-estimate exceeds 8.
+    // The 14 matches outnumber the 8 persons. That fan-out is in the neighbour group's
+    // multiplier, so the join keeps 8 tuples, which flatten to 14.
     auto fanOut = getRoot("EXPLAIN LOGICAL MATCH (a:person) OPTIONAL MATCH "
                           "(a)-[:knows]->(b:person) RETURN a.ID, b.ID");
-    EXPECT_GT(getJoinCardinality(*fanOut, common::JoinType::LEFT), 8u);
+    const auto* join = getJoin(*fanOut, common::JoinType::LEFT);
+    ASSERT_NE(join, nullptr);
+    EXPECT_EQ(join->getCardinality(), 8u);
+    EXPECT_EQ(join->getFlatCardinality(), 14u);
 }
 
 // EXISTS plans a MARK join, which emits one row per probe row; EXPLAIN LOGICAL used to
@@ -939,6 +952,174 @@ TEST_F(CardinalityTest, CountJoinKeepsProbeCardinality) {
                                      "COUNT { MATCH (a)-[:knows]->(b:person) WHERE b.ID = 0 }");
         EXPECT_EQ(getJoinCardinality(*plan, common::JoinType::COUNT), 8u) << prefix;
     }
+}
+
+static planner::LogicalOperator* findOp(planner::LogicalOperator* op,
+    planner::LogicalOperatorType type) {
+    if (op->getOperatorType() == type) {
+        return op;
+    }
+    for (auto i = 0u; i < op->getNumChildren(); ++i) {
+        if (auto* found = findOp(op->getChild(i).get(), type)) {
+            return found;
+        }
+    }
+    return nullptr;
+}
+
+// The FLATTEN turns the 14 edges the first extend packs under its 8 persons into 14 tuples. The
+// second extend's fan-out of 14 / 8 then gives 24 two-hop paths.
+TEST_F(CardinalityTest, FlattenAboveExtendCountsFanOutOnce) {
+    auto plan = getRoot("EXPLAIN LOGICAL MATCH (a:person)-[e1:knows]->(b:person)-[e2:knows]->"
+                        "(c:person) HINT (a JOIN e1 JOIN b) JOIN e2 JOIN c RETURN a.ID, c.ID");
+    const auto* flatten =
+        findOp(plan->getLastOperator().get(), planner::LogicalOperatorType::FLATTEN);
+    ASSERT_NE(flatten, nullptr);
+    const auto* extend = flatten->getChild(0).get();
+    ASSERT_EQ(extend->getOperatorType(), planner::LogicalOperatorType::EXTEND);
+    EXPECT_EQ(extend->getCardinality(), 8u);
+    EXPECT_EQ(extend->getFlatCardinality(), 14u);
+    EXPECT_EQ(flatten->getCardinality(), 14u);
+    EXPECT_EQ(flatten->getFlatCardinality(), 14u);
+    const auto* root = plan->getLastOperator()->getChild(0).get();
+    EXPECT_EQ(root->getCardinality(), 14u);
+    EXPECT_EQ(root->getFlatCardinality(), 24u);
+}
+
+// The planner estimates a recursive pattern from the plan of its source node, which is not below
+// the pattern's operators in the optimized plan. Returning the path puts a semi mask below the
+// path's operators there, and the filter on its length goes below the join with the source.
+TEST_F(CardinalityTest, ExplainLogicalKeepsRecursivePatternEstimate) {
+    for (const std::string query : {"MATCH (a:person)-[:knows*1..2]->(b:person) RETURN a.ID, b.ID",
+             "MATCH (a:person {ID: 0})-[:knows*1..2]->(b:person) RETURN b.ID",
+             "MATCH (a:person {ID: 0})-[:knows* SHORTEST 1..3]->(b:person) RETURN b.ID",
+             "MATCH (a:person {ID: 0})-[e:knows*1..2]->(b:person) RETURN e",
+             "MATCH (a:person {ID: 0})-[e:knows*1..3]->(b:person) WHERE length(e) = 2 "
+             "RETURN b.ID"}) {
+        const auto planned = getPlannerPlan(*conn, query).getLastOperator()->getFlatCardinality();
+        EXPECT_GT(planned, 1u) << query;
+        auto explained = getRoot("EXPLAIN LOGICAL " + query);
+        EXPECT_EQ(explained->getLastOperator()->getChild(0)->getFlatCardinality(), planned)
+            << query;
+    }
+}
+
+// The optimizer removes the join of the paths with the scan of a, their source. The join with
+// the studyAt edges of a is then the one above the paths, and it is estimated as any other join.
+TEST_F(CardinalityTest, ExplainLogicalEstimatesJoinAboveRemovedPathSourceJoin) {
+    const std::string query =
+        "MATCH (a:person)-[e:knows*1..2]->(b:person), (a)-[s:studyAt]->(o:organisation) "
+        "HINT (a JOIN e JOIN b) JOIN (s JOIN o) RETURN o.ID";
+    const auto planned = getPlannerPlan(*conn, query);
+    auto explained = getRoot("EXPLAIN LOGICAL " + query);
+    std::vector<planner::LogicalOperator*> joins;
+    collectHashJoins(explained->getLastOperator().get(), common::JoinType::INNER, joins);
+    ASSERT_EQ(joins.size(), 1u);
+    EXPECT_NE(
+        findOp(joins[0]->getChild(0).get(), planner::LogicalOperatorType::PATH_PROPERTY_PROBE),
+        nullptr);
+    EXPECT_LT(joins[0]->getCardinality(), joins[0]->getChild(0)->getCardinality());
+    EXPECT_EQ(explained->getLastOperator()->getChild(0)->getFlatCardinality(),
+        planned.getLastOperator()->getFlatCardinality());
+}
+
+// The optimizer pushes the filter on a into the plan of a, the paths' source. The estimate of
+// the paths was derived from that plan without the filter, so the join is estimated like any
+// other.
+TEST_F(CardinalityTest, ExplainLogicalEstimatesPathJoinWithFilteredSource) {
+    auto plan = getRoot("EXPLAIN LOGICAL MATCH (a:person)-[e:knows*1..2]->(b:person) "
+                        "HINT (a JOIN e) JOIN b WITH a, b WHERE a.age > 30 RETURN b.ID");
+    std::vector<planner::LogicalOperator*> joins;
+    collectHashJoins(plan->getLastOperator().get(), common::JoinType::INNER, joins);
+    const auto sourceJoin = std::ranges::find_if(joins, [](const planner::LogicalOperator* join) {
+        return join->getChild(0)->getOperatorType() ==
+               planner::LogicalOperatorType::PATH_PROPERTY_PROBE;
+    });
+    ASSERT_NE(sourceJoin, joins.end());
+    EXPECT_NE(findOp((*sourceJoin)->getChild(1).get(), planner::LogicalOperatorType::FILTER),
+        nullptr);
+    EXPECT_LT((*sourceJoin)->getCardinality(), (*sourceJoin)->getChild(0)->getCardinality());
+}
+
+// The optimizer turns b = c into a second key of the join of the paths with the plan of a, their
+// source, which holds c. The estimate of the paths was derived for the one key, so the join is
+// estimated like any other.
+TEST_F(CardinalityTest, ExplainLogicalEstimatesPathJoinWithAddedKey) {
+    auto plan = getRoot("EXPLAIN LOGICAL MATCH (c:person)-[k:knows]->(a:person)"
+                        "-[e:knows*1..2]->(b:person) WHERE b = c "
+                        "HINT (((a JOIN k) JOIN e) JOIN c) JOIN b RETURN count(*)");
+    std::vector<planner::LogicalOperator*> joins;
+    collectHashJoins(plan->getLastOperator().get(), common::JoinType::INNER, joins);
+    const auto sourceJoin = std::ranges::find_if(joins, [](planner::LogicalOperator* join) {
+        return findOp(join->getChild(0).get(), planner::LogicalOperatorType::PATH_PROPERTY_PROBE) !=
+               nullptr;
+    });
+    ASSERT_NE(sourceJoin, joins.end());
+    EXPECT_EQ((*sourceJoin)->constCast<planner::LogicalHashJoin>().getJoinConditions().size(), 2u);
+    EXPECT_LT((*sourceJoin)->getCardinality(), (*sourceJoin)->getChild(0)->getCardinality());
+}
+
+TEST_F(CardinalityTest, ExplainLogicalEstimatesSkipAndLimit) {
+    auto expectEstimate = [&](const std::string& tail, planner::LogicalOperatorType type,
+                              common::cardinality_t expected) {
+        auto plan = getRoot("EXPLAIN LOGICAL MATCH (p:person) RETURN p.ID " + tail);
+        const auto* op = findOp(plan->getLastOperator().get(), type);
+        ASSERT_NE(op, nullptr) << tail;
+        EXPECT_EQ(op->getCardinality(), expected) << tail;
+    };
+    // 8 persons. An estimate is never below one row.
+    expectEstimate("SKIP 3 LIMIT 2", planner::LogicalOperatorType::LIMIT, 2);
+    expectEstimate("SKIP 3 LIMIT 20", planner::LogicalOperatorType::LIMIT, 5);
+    expectEstimate("SKIP 3", planner::LogicalOperatorType::LIMIT, 5);
+    expectEstimate("SKIP 20", planner::LogicalOperatorType::LIMIT, 1);
+    expectEstimate("LIMIT 0", planner::LogicalOperatorType::LIMIT, 1);
+    // ORDER BY takes the skip and the limit over when it keeps only the top rows.
+    expectEstimate("ORDER BY p.ID LIMIT 3", planner::LogicalOperatorType::ORDER_BY, 3);
+    expectEstimate("ORDER BY p.ID SKIP 6 LIMIT 3", planner::LogicalOperatorType::ORDER_BY, 2);
+    expectEstimate("ORDER BY p.ID", planner::LogicalOperatorType::ORDER_BY, 8);
+}
+
+// The 14 knows edges stay packed under their 8 persons below the LIMIT, the ORDER BY and the
+// UNION ALL, which count rows.
+TEST_F(CardinalityTest, ExplainLogicalCountsFlatRowsOverPackedInput) {
+    auto expectRows = [&](const std::string& query, common::cardinality_t expected) {
+        auto plan = getRoot("EXPLAIN LOGICAL " + query);
+        EXPECT_EQ(plan->getLastOperator()->getChild(0)->getFlatCardinality(), expected) << query;
+    };
+    const std::string edges = "MATCH (a:person)-[:knows]->(b:person) RETURN a.ID, b.ID ";
+    expectRows(edges, 14);
+    expectRows(edges + "LIMIT 5", 5);
+    expectRows(edges + "SKIP 3 LIMIT 20", 11);
+    expectRows(edges + "ORDER BY a.ID LIMIT 10", 10);
+    expectRows(edges + "UNION ALL MATCH (o:organisation) RETURN o.ID, o.ID", 17);
+}
+
+// No row has an edge of an empty rel table, so the extend's multiplier is 0.
+TEST_F(CardinalityTest, ExplainLogicalShowsAtLeastOneRow) {
+    ASSERT_TRUE(conn->query("CREATE REL TABLE admires(FROM person TO person)")->isSuccess());
+    auto plan = getRoot("EXPLAIN LOGICAL MATCH (a:person)-[:admires]->(b:person) "
+                        "RETURN a.ID, b.ID");
+    const auto* extend =
+        findOp(plan->getLastOperator().get(), planner::LogicalOperatorType::EXTEND);
+    ASSERT_NE(extend, nullptr);
+    EXPECT_EQ(extend->getCardinality(), 8u);
+    EXPECT_EQ(extend->getFlatCardinality(), 1u);
+}
+
+TEST_F(CardinalityTest, ExplainLogicalEstimatesUnionAllAndDistinct) {
+    // 8 persons and 3 organisations.
+    auto unionAll = getRoot("EXPLAIN LOGICAL MATCH (p:person) RETURN p.ID "
+                            "UNION ALL MATCH (o:organisation) RETURN o.ID");
+    const auto* unionOp =
+        findOp(unionAll->getLastOperator().get(), planner::LogicalOperatorType::UNION_ALL);
+    ASSERT_NE(unionOp, nullptr);
+    EXPECT_EQ(unionOp->getCardinality(), 11u);
+    // gender holds 2 distinct values.
+    auto distinct = getRoot("EXPLAIN LOGICAL MATCH (p:person) RETURN DISTINCT p.gender");
+    const auto* distinctOp =
+        findOp(distinct->getLastOperator().get(), planner::LogicalOperatorType::DISTINCT);
+    ASSERT_NE(distinctOp, nullptr);
+    EXPECT_EQ(distinctOp->getCardinality(), 2u);
 }
 
 } // namespace testing

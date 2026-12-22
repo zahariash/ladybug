@@ -136,6 +136,9 @@ public:
         return std::make_unique<OPPrintInfo>();
     }
     common::cardinality_t getCardinality() const { return cardinality; }
+    // The cardinality counts tuples with the unflat groups packed. Flattened, each of those
+    // groups contributes its multiplier.
+    common::cardinality_t getFlatCardinality() const;
 
     // TODO: remove this function once planner do not share operator across plans
     virtual std::unique_ptr<LogicalOperator> copy() = 0;

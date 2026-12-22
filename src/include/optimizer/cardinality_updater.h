@@ -1,8 +1,8 @@
 #pragma once
 
-#include "optimizer/logical_operator_visitor.h"
 namespace lbug {
 namespace planner {
+class LogicalOperator;
 class LogicalPlan;
 class CardinalityEstimator;
 } // namespace planner
@@ -12,7 +12,8 @@ class Transaction;
 }
 
 namespace optimizer {
-class CardinalityUpdater : public LogicalOperatorVisitor {
+// Sets on every operator of an optimized plan the cardinality the planner's estimator gives it.
+class CardinalityUpdater {
 public:
     explicit CardinalityUpdater(const planner::CardinalityEstimator& cardinalityEstimator,
         const transaction::Transaction* transaction)
@@ -22,18 +23,7 @@ public:
 
 private:
     void visitOperator(planner::LogicalOperator* op);
-    void visitOperatorSwitchWithDefault(planner::LogicalOperator* op);
-
-    void visitOperatorDefault(planner::LogicalOperator* op);
-    void visitScanNodeTable(planner::LogicalOperator* op) override;
-    void visitExtend(planner::LogicalOperator* op) override;
-    void visitHashJoin(planner::LogicalOperator* op) override;
-    void visitCrossProduct(planner::LogicalOperator* op) override;
-    void visitIntersect(planner::LogicalOperator* op) override;
-    void visitFlatten(planner::LogicalOperator* op) override;
-    void visitFilter(planner::LogicalOperator* op) override;
-    void visitAggregate(planner::LogicalOperator* op) override;
-    void visitLimit(planner::LogicalOperator* op) override;
+    void setNbrGroupMultiplier(planner::LogicalOperator* extend);
 
     const planner::CardinalityEstimator& cardinalityEstimator;
     const transaction::Transaction* transaction;

@@ -138,6 +138,7 @@ std::unique_ptr<LogicalOperator> LogicalHashJoin::copy() {
         children[1]->copy(), cardinality);
     op->matchNullKeys = matchNullKeys;
     op->sipInfo = sipInfo;
+    op->recursivePatternJoin = recursivePatternJoin;
     return op;
 }
 

@@ -83,7 +83,7 @@ void Planner::appendScanNodeTable(std::shared_ptr<Expression> nodeID,
         return;
     }
     scan->setTableIDs(std::move(tableIDs));
-    scan->setCardinality(cardinalityEstimator.estimateScanNode(*scan));
+    scan->setCardinality(cardinalityEstimator.estimate(*scan));
     plan.setLastOperator(std::move(scan));
 }
 

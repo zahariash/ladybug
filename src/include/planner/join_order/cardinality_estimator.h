@@ -56,7 +56,16 @@ public:
                    nullptr;
     }
 
-    cardinality_t estimateScanNode(const LogicalOperator& op) const;
+    // The cardinality of `op`: from its children's where a rule exists, otherwise the one it
+    // has. The planner's append functions for scans, filters, flattens, extends, joins and
+    // aggregates set it on their operator; EXPLAIN LOGICAL sets it on every operator of the
+    // optimized plan.
+    cardinality_t estimate(const LogicalOperator& op) const;
+    // SKIP and LIMIT count flat rows, and the inputs of a UNION ALL differ in their multipliers,
+    // so estimate() returns flat rows for these. Whoever sets such an estimate on the operator
+    // also sets the multipliers of the operator's groups to 1.
+    static bool isEstimatedInFlatRows(const LogicalOperator& op);
+
     // Inner-join estimates; callers that build a join of another type use the overload below.
     cardinality_t estimateHashJoin(const std::vector<binder::expression_pair>& joinConditions,
         const LogicalOperator& probeOp, const LogicalOperator& buildOp) const;
@@ -67,22 +76,27 @@ public:
     cardinality_t estimateHashJoin(const std::vector<binder::expression_pair>& joinConditions,
         common::JoinType joinType, const LogicalOperator& probeOp,
         const LogicalOperator& buildOp) const;
-    cardinality_t estimateCrossProduct(const LogicalOperator& probeOp,
-        const LogicalOperator& buildOp) const;
-    cardinality_t estimateIntersect(const binder::expression_vector& joinNodeIDs,
-        const LogicalOperator& probeOp, const std::vector<LogicalOperator*>& buildOps) const;
-    cardinality_t estimateFlatten(const LogicalOperator& childOp,
-        f_group_pos groupPosToFlatten) const;
     cardinality_t estimateFilter(const LogicalOperator& childOp,
         const binder::Expression& predicate) const;
-    cardinality_t estimateAggregate(const LogicalAggregate& op) const;
 
     double getExtensionRate(const binder::RelExpression& rel,
         const binder::NodeExpression& boundNode, common::ExtendDirection direction,
         const transaction::Transaction* transaction) const;
     cardinality_t multiply(double extensionRate, cardinality_t card) const;
+    // The multiplier of the neighbour group of `extend`, an EXTEND or a PACKED_EXTEND whose
+    // extension rate is `extensionRate`.
+    static double getNbrGroupMultiplier(const LogicalOperator& extend, double extensionRate);
 
 private:
+    cardinality_t estimateScanNode(const LogicalOperator& op) const;
+    cardinality_t estimateCrossProduct(const LogicalOperator& probeOp,
+        const LogicalOperator& buildOp) const;
+    cardinality_t estimateIntersect(const LogicalOperator& op) const;
+    cardinality_t estimateFlatten(const LogicalOperator& childOp,
+        f_group_pos groupPosToFlatten) const;
+    cardinality_t estimateAggregate(const LogicalAggregate& op) const;
+    cardinality_t estimateNumGroups(const binder::expression_vector& keys,
+        const LogicalOperator& childOp) const;
     cardinality_t getNodeIDDom(const std::string& nodeIDName) const;
     std::optional<cardinality_t> getGroupKeyDomain(const binder::Expression& key) const;
     cardinality_t getNumNodes(const transaction::Transaction* transaction,

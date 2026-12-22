@@ -275,6 +275,10 @@ void dumpLogicalTree(const planner::LogicalOperator* op, int depth,
             fprintf(stderr, " [%s]", truncate(exprs).c_str());
         }
     }
+    fprintf(stderr, " card=%llu", (unsigned long long)op->getCardinality());
+    if (op->getFlatCardinality() != op->getCardinality()) {
+        fprintf(stderr, " flat=%llu", (unsigned long long)op->getFlatCardinality());
+    }
     fprintf(stderr, "\n");
     for (auto i = 0u; i < op->getNumChildren(); ++i) {
         dumpLogicalTree(op->getChild(i).get(), depth + 1, visited, catalog, transaction);

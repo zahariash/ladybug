@@ -55,10 +55,7 @@ void Planner::appendHashJoin(const std::vector<expression_pair>& joinConditions,
     if (probePlan.getCardinality() > buildPlan.getCardinality() * PlannerKnobs::SIP_RATIO) {
         hashJoin->getSIPInfoUnsafe().position = SemiMaskPosition::PROHIBIT_PROBE_TO_BUILD;
     }
-    // Update cost
-    const auto estimatedOutputCardinality = cardinalityEstimator.estimateHashJoin(joinConditions,
-        joinType, probePlan.getLastOperatorRef(), buildPlan.getLastOperatorRef());
-    hashJoin->setCardinality(estimatedOutputCardinality);
+    hashJoin->setCardinality(cardinalityEstimator.estimate(*hashJoin));
     // Cost the build side with the build keys (same filter as getJoinNodeIDs, applied to
     // pair.second). For cross-variable conditions (e.g. an unnested OPTIONAL MATCH
     // equating different variables) the probe keys are not in the build schema at all;
@@ -74,7 +71,7 @@ void Planner::appendHashJoin(const std::vector<expression_pair>& joinConditions,
         buildKeyNodeIDs.push_back(buildKey);
     }
     resultPlan.setCost(CostModel::computeHashJoinCost(buildKeyNodeIDs, probePlan, buildPlan,
-        estimatedOutputCardinality));
+        hashJoin->getCardinality()));
     resultPlan.setLastOperator(std::move(hashJoin));
 }
 
@@ -129,13 +126,7 @@ void Planner::appendIntersect(const std::shared_ptr<Expression>& intersectNodeID
         }
     }
     intersect->computeFactorizedSchema();
-    // update cost
-    std::vector<LogicalOperator*> buildOps;
-    for (const auto& plan : buildPlans) {
-        buildOps.push_back(plan.getLastOperator().get());
-    }
-    intersect->setCardinality(cardinalityEstimator.estimateIntersect(boundNodeIDs,
-        probePlan.getLastOperatorRef(), buildOps));
+    intersect->setCardinality(cardinalityEstimator.estimate(*intersect));
     probePlan.setCost(CostModel::computeIntersectCost(probePlan, buildPlans));
     probePlan.setLastOperator(std::move(intersect));
 }

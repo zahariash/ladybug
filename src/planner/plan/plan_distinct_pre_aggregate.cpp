@@ -306,8 +306,8 @@ bool Planner::tryPreAggregateDistinctLeftChain(const expression_vector& keys,
             if (group->isFlat()) {
                 continue;
             }
-            auto flatten = std::make_shared<LogicalFlatten>(groupPos, child,
-                cardinalityEstimator.estimateFlatten(*child, groupPos));
+            auto flatten = std::make_shared<LogicalFlatten>(groupPos, child, 0 /* cardinality */);
+            flatten->setCardinality(cardinalityEstimator.estimate(*flatten));
             flatten->computeFactorizedSchema();
             stageAgg->setChild(0, flatten);
         }
@@ -319,7 +319,7 @@ bool Planner::tryPreAggregateDistinctLeftChain(const expression_vector& keys,
         const auto childTopProbeCard = childTop->getNumChildren() > 0 ?
                                            childTop->getChild(0)->getCardinality() :
                                            stageAgg->getChild(0)->getCardinality();
-        stageAgg->setCardinality(std::min(cardinalityEstimator.estimateAggregate(*stageAgg),
+        stageAgg->setCardinality(std::min(cardinalityEstimator.estimate(*stageAgg),
             std::max<cardinality_t>(childTopProbeCard, 1)));
         stageAgg->setCardinalityLocked(true);
         return stageAgg;

@@ -30,9 +30,8 @@ void Planner::appendAccCrossProduct(AccumulateType accumulateType, std::shared_p
 void Planner::appendCrossProduct(AccumulateType accumulateType, std::shared_ptr<Expression> mark,
     const LogicalPlan& probePlan, const LogicalPlan& buildPlan, LogicalPlan& resultPlan) {
     auto crossProduct = make_shared<LogicalCrossProduct>(accumulateType, mark,
-        probePlan.getLastOperator(), buildPlan.getLastOperator(),
-        cardinalityEstimator.estimateCrossProduct(probePlan.getLastOperatorRef(),
-            buildPlan.getLastOperatorRef()));
+        probePlan.getLastOperator(), buildPlan.getLastOperator(), 0 /* cardinality */);
+    crossProduct->setCardinality(cardinalityEstimator.estimate(*crossProduct));
     crossProduct->computeFactorizedSchema();
     // update cost
     resultPlan.setCost(probePlan.getCardinality() + buildPlan.getCardinality());
