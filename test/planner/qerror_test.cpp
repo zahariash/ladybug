@@ -52,8 +52,8 @@ static const std::vector<Shape> SHAPES = {
         "MATCH (f:Forum)-[m:hasMember]->(p:Person) WHERE m.joinDate > 20120601000000000 "
         "RETURN p.id",
         4.5},
-    {"DISTINCT", "MATCH (p:Post) RETURN DISTINCT p.browserUsed", 29000},
-    {"UNION ALL", "MATCH (p:Person) RETURN p.id UNION ALL MATCH (f:Forum) RETURN f.id", 17000},
+    {"DISTINCT", "MATCH (p:Post) RETURN DISTINCT p.browserUsed", 1.4},
+    {"UNION ALL", "MATCH (p:Person) RETURN p.id UNION ALL MATCH (f:Forum) RETURN f.id", 1.1},
     {"ORDER BY LIMIT feeding a MATCH",
         "MATCH (p:Person) WITH p ORDER BY p.id LIMIT 10 MATCH (p)-[:knows]->(b:Person) "
         "RETURN b.id",
@@ -63,7 +63,7 @@ static const std::vector<Shape> SHAPES = {
     {"knows*1..3", "MATCH " + HUB + "-[:knows*1..3]-(f:Person) RETURN f.id", 110},
     {"knows*2..2", "MATCH " + HUB + "-[:knows*2..2]-(f:Person) RETURN f.id", 2.6},
     {"knows*1..2, DISTINCT",
-        "MATCH " + HUB + "-[:knows*1..2]-(f:Person) WITH DISTINCT f RETURN f.id", 3.1},
+        "MATCH " + HUB + "-[:knows*1..2]-(f:Person) WITH DISTINCT f RETURN f.id", 1.3},
     {"SHORTEST between two keys",
         "MATCH " + HUB +
             "-[e:knows* SHORTEST 1..30]-(b:Person {id: 13194139534668}) RETURN length(e)",
@@ -137,11 +137,11 @@ TEST_F(QErrorTest, LdbcShapes) {
     }
 }
 
-// EXPLAIN LOGICAL estimates DISTINCT, UNION ALL and LIMIT. The planner does not: a DISTINCT and
-// a LIMIT have their input's estimate there, and a UNION ALL has 1. These are the rows EXPLAIN
-// LOGICAL shows for the shapes whose result that changes.
+// EXPLAIN LOGICAL estimates ORDER BY and LIMIT. The planner does not: there they have their
+// input's estimate. These are the rows EXPLAIN LOGICAL shows for the shape whose result that
+// changes.
 static const std::unordered_map<std::string, common::cardinality_t> EXPLAIN_ONLY_ESTIMATES = {
-    {"DISTINCT", 4}, {"UNION ALL", 15278}, {"ORDER BY LIMIT feeding a MATCH", 92}};
+    {"ORDER BY LIMIT feeding a MATCH", 92}};
 
 TEST_F(QErrorTest, ExplainLogicalShowsPlannerEstimates) {
     for (const auto& shape : SHAPES) {

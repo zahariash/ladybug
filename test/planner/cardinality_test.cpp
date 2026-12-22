@@ -1059,6 +1059,67 @@ TEST_F(CardinalityTest, ExplainLogicalEstimatesPathJoinWithAddedKey) {
     EXPECT_LT((*sourceJoin)->getCardinality(), (*sourceJoin)->getChild(0)->getCardinality());
 }
 
+// The cardinality the planner sets on the first operator of `type` in its plan of `query`.
+static common::cardinality_t getPlannerEstimate(main::Connection& conn, const std::string& query,
+    planner::LogicalOperatorType type) {
+    const auto plan = getPlannerPlan(conn, query);
+    const auto* op = findOp(plan.getLastOperator().get(), type);
+    EXPECT_NE(op, nullptr) << query;
+    return op == nullptr ? 0 : op->getCardinality();
+}
+
+// gender holds 2 distinct values among the 8 persons.
+TEST_F(CardinalityTest, PlannerEstimatesDistinct) {
+    EXPECT_EQ(getPlannerEstimate(*conn, "MATCH (p:person) RETURN DISTINCT p.gender",
+                  planner::LogicalOperatorType::DISTINCT),
+        2u);
+}
+
+// The right side of an OPTIONAL MATCH starts from the distinct nodes it shares with the left
+// side: the 8 persons b among the 64 pairs.
+TEST_F(CardinalityTest, PlannerEstimatesDistinctCorrelatedNodes) {
+    EXPECT_EQ(getPlannerEstimate(*conn,
+                  "MATCH (a:person), (b:person) OPTIONAL MATCH (b)-[:knows]->(c:person) "
+                  "RETURN a.ID, c.ID",
+                  planner::LogicalOperatorType::DISTINCT),
+        8u);
+}
+
+// A property of a node whose ID is a key adds no groups: 8 persons, whatever end of the 14 knows
+// edges the plan starts from.
+TEST_F(CardinalityTest, PlannerEstimatesDistinctNodeWithItsProperty) {
+    for (const auto* hint : {"HINT (a JOIN e) JOIN x", "HINT a JOIN (e JOIN x)"}) {
+        const auto match = std::string("MATCH (a:person)-[e:knows]->(x:person) ") + hint;
+        EXPECT_EQ(getPlannerEstimate(*conn, match + " WITH DISTINCT a, a.fName AS n RETURN n",
+                      planner::LogicalOperatorType::DISTINCT),
+            8u)
+            << hint;
+    }
+}
+
+// A UNION ALL returns the rows of its inputs: 8 persons or their 14 knows edges, which stay
+// packed below it, and 3 organisations.
+TEST_F(CardinalityTest, PlannerEstimatesUnionAll) {
+    const std::string organisations = "UNION ALL MATCH (o:organisation) RETURN o.ID, o.ID";
+    EXPECT_EQ(getPlannerEstimate(*conn, "MATCH (p:person) RETURN p.ID, p.ID " + organisations,
+                  planner::LogicalOperatorType::UNION_ALL),
+        11u);
+    EXPECT_EQ(getPlannerEstimate(*conn,
+                  "MATCH (a:person)-[:knows]->(b:person) RETURN a.ID, b.ID " + organisations,
+                  planner::LogicalOperatorType::UNION_ALL),
+        17u);
+}
+
+// A plain UNION is a DISTINCT over the UNION ALL. The union counts its 17 rows with the fan-out
+// of the edges, so the FLATTEN below the DISTINCT does not count that fan-out again.
+TEST_F(CardinalityTest, PlannerEstimatesUnion) {
+    EXPECT_EQ(getPlannerEstimate(*conn,
+                  "MATCH (a:person)-[:knows]->(b:person) RETURN a.ID, b.ID "
+                  "UNION MATCH (o:organisation) RETURN o.ID, o.ID",
+                  planner::LogicalOperatorType::DISTINCT),
+        17u);
+}
+
 TEST_F(CardinalityTest, ExplainLogicalEstimatesSkipAndLimit) {
     auto expectEstimate = [&](const std::string& tail, planner::LogicalOperatorType type,
                               common::cardinality_t expected) {

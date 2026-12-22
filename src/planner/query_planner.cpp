@@ -48,6 +48,7 @@ LogicalPlan Planner::createUnionPlan(std::vector<LogicalPlan>& childrenPlans,
         union_->setChild(i, childrenPlans[i].getLastOperator());
     }
     union_->computeFactorizedSchema();
+    cardinalityEstimator.setEstimate(*union_);
     plan.setLastOperator(union_);
     if (!isUnionAll && !expressions.empty()) {
         appendDistinct(expressions, plan);

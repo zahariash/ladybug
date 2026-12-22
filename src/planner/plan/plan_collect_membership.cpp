@@ -4,7 +4,6 @@
 #include "binder/expression_binder.h"
 #include "main/client_context.h"
 #include "planner/operator/logical_aggregate.h"
-#include "planner/operator/logical_distinct.h"
 #include "planner/operator/logical_unwind.h"
 #include "planner/plan_subquery_helpers.h"
 #include "planner/planner.h"
@@ -216,12 +215,7 @@ bool Planner::tryUnnestCollectMembership(const QueryGraphCollection& queryGraphC
         }
     }
     distinctKeys.push_back(elementID);
-    auto distinct = std::make_shared<LogicalDistinct>(distinctKeys, leftPlan.getLastOperator());
-    distinct->setPayloads(std::move(payloads));
-    appendFlattens(distinct->getGroupsPosToFlatten(), leftPlan);
-    distinct->setChild(0, leftPlan.getLastOperator());
-    distinct->computeFactorizedSchema();
-    leftPlan.setLastOperator(distinct);
+    appendDistinct(distinctKeys, leftPlan, std::move(payloads));
     for (auto i = 0u; i < convertibles.size(); ++i) {
         predicates[convertibles[i].predIdx] = newPreds[i];
     }
