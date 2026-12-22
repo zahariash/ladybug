@@ -736,9 +736,9 @@ static std::optional<double> getEqualitySelectivity(main::ClientContext* context
     return {};
 }
 
-// The share the negation of a predicate keeps. The negation of a guessed share stays a guess,
-// and a predicate that keeps every row by the statistics (a column with one value) can still
-// keep none.
+// The share the negation of a predicate keeps, when the share of the predicate is known and
+// below 1. A share of 1 does not prove that every row matches: a column with one distinct value
+// fails `= c` for any other constant.
 static std::optional<double> getNegatedSelectivity(std::optional<double> selectivity) {
     if (!selectivity.has_value() || *selectivity >= 1) {
         return {};

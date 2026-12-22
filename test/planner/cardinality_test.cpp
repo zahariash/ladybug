@@ -527,7 +527,7 @@ TEST_F(CardinalityTest, NegatedPredicates) {
     expectFilterEstimateNear("EstNot", "u.a <> 3", 905, 6);
     expectFilterEstimateNear("EstNot", "u.id <> 3", 999, 1);
     expectFilterEstimateNear("EstNot", "NOT u.a = 3", 905, 6);
-    expectFilterEstimateNear("EstNot", "NOT u.a > 5", 550, 150);
+    expectFilterEstimateNear("EstNot", "NOT u.a > 5", 595, 10);
     // Whether a constant is the column's one value is unknown: the default share stays.
     expectFilterEstimate("EstNot", "u.one <> 7", 100);
     expectFilterEstimate("EstNot", "NOT u.one = 7", 100);

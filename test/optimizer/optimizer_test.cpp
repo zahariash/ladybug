@@ -2770,6 +2770,24 @@ TEST_F(OptimizerTest, CountReachableDistinctNodesPastLastRelNodeGroup) {
     ASSERT_EQ(result->getNext()->getValue(0)->getValue<int64_t>(), 4);
 }
 
+class LsqbOptimizerTest : public OptimizerTest {
+public:
+    std::string getInputDir() override {
+        return TestHelper::appendLbugRootPath("dataset/lsqb-sf01/");
+    }
+};
+
+// The rewrite matches one join order, so it depends on the estimates of this query's filters.
+TEST_F(LsqbOptimizerTest, AntiEdgeChainCountFires) {
+    auto plan = getRoot("EXPLAIN LOGICAL MATCH (person1:Person)-[:Person_knows_Person]-"
+                        "(person2:Person)-[:Person_knows_Person]-(person3:Person)"
+                        "-[:Person_hasInterest_Tag]->(tag:Tag) "
+                        "WHERE NOT EXISTS {MATCH (person1)-[:Person_knows_Person]-(person3)} "
+                        "AND id(person1) <> id(person3) RETURN count(*)");
+    ASSERT_TRUE(hasOperatorType(plan->getLastOperator().get(),
+        planner::LogicalOperatorType::COUNT_ANTI_EDGE_CHAIN));
+}
+
 // The COUNT_ANTI_EDGE_CHAIN fast path walks the committed node-group grid and reads
 // the CSR of native tables, so it must decline tables backed by another storage
 // format.
@@ -2896,24 +2914,6 @@ TEST_F(AntiEdgeChainStorageGateTest, SkipsIcebugDiskTables) {
     assertNonNativeEntries();
     auto plan = getRoot(kAntiEdgeChainQuery);
     ASSERT_FALSE(OptimizerTest::hasOperatorType(plan->getLastOperator().get(),
-        planner::LogicalOperatorType::COUNT_ANTI_EDGE_CHAIN));
-}
-
-class LsqbOptimizerTest : public OptimizerTest {
-public:
-    std::string getInputDir() override {
-        return TestHelper::appendLbugRootPath("dataset/lsqb-sf01/");
-    }
-};
-
-// The rewrite matches one join order, so it depends on the estimates of this query's filters.
-TEST_F(LsqbOptimizerTest, AntiEdgeChainCountFires) {
-    auto plan = getRoot("EXPLAIN LOGICAL MATCH (person1:Person)-[:Person_knows_Person]-"
-                        "(person2:Person)-[:Person_knows_Person]-(person3:Person)"
-                        "-[:Person_hasInterest_Tag]->(tag:Tag) "
-                        "WHERE NOT EXISTS {MATCH (person1)-[:Person_knows_Person]-(person3)} "
-                        "AND id(person1) <> id(person3) RETURN count(*)");
-    ASSERT_TRUE(hasOperatorType(plan->getLastOperator().get(),
         planner::LogicalOperatorType::COUNT_ANTI_EDGE_CHAIN));
 }
 
