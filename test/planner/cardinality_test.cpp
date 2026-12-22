@@ -1027,8 +1027,8 @@ TEST_F(CardinalityTest, ExplainLogicalEstimatesJoinAboveRemovedPathSourceJoin) {
 // the paths was derived from that plan without the filter, so the join is estimated like any
 // other.
 TEST_F(CardinalityTest, ExplainLogicalEstimatesPathJoinWithFilteredSource) {
-    auto plan = getRoot("EXPLAIN LOGICAL MATCH (a:person)-[:knows*1..2]->(b:person) "
-                        "WITH a, b WHERE a.age > 30 RETURN b.ID");
+    auto plan = getRoot("EXPLAIN LOGICAL MATCH (a:person)-[e:knows*1..2]->(b:person) "
+                        "HINT (a JOIN e) JOIN b WITH a, b WHERE a.age > 30 RETURN b.ID");
     std::vector<planner::LogicalOperator*> joins;
     collectHashJoins(plan->getLastOperator().get(), common::JoinType::INNER, joins);
     const auto sourceJoin = std::ranges::find_if(joins, [](const planner::LogicalOperator* join) {
