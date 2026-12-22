@@ -768,10 +768,23 @@ static cardinality_t sumOfFlatChildren(const LogicalOperator& op) {
     return result;
 }
 
-bool CardinalityEstimator::isEstimatedInFlatRows(const LogicalOperator& op) {
+static bool isEstimatedInFlatRows(const LogicalOperator& op) {
     return op.getOperatorType() == LogicalOperatorType::LIMIT ||
            op.getOperatorType() == LogicalOperatorType::ORDER_BY ||
            op.getOperatorType() == LogicalOperatorType::UNION_ALL;
+}
+
+static void clearMultipliers(Schema& schema) {
+    for (auto i = 0u; i < schema.getNumGroups(); ++i) {
+        schema.getGroup(i)->setMultiplier(1);
+    }
+}
+
+void CardinalityEstimator::setEstimate(LogicalOperator& op) const {
+    if (isEstimatedInFlatRows(op)) {
+        clearMultipliers(*op.getSchema());
+    }
+    op.setCardinality(estimate(op));
 }
 
 cardinality_t CardinalityEstimator::estimate(const LogicalOperator& op) const {
@@ -804,7 +817,7 @@ cardinality_t CardinalityEstimator::estimate(const LogicalOperator& op) const {
     }
     case LogicalOperatorType::DISTINCT:
         return estimateNumGroups(op.constCast<LogicalDistinct>().getKeys(), *op.getChild(0));
-    // In flat rows, see isEstimatedInFlatRows.
+    // In flat rows, see setEstimate.
     case LogicalOperatorType::LIMIT: {
         const auto& limit = op.constCast<LogicalLimit>();
         return skipAndLimit(op.getChild(0)->getFlatCardinality(), limit.getSkipNum().get(),

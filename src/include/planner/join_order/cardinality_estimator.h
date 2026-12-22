@@ -61,10 +61,11 @@ public:
     // aggregates set it on their operator; EXPLAIN LOGICAL sets it on every operator of the
     // optimized plan.
     cardinality_t estimate(const LogicalOperator& op) const;
-    // SKIP and LIMIT count flat rows, and the inputs of a UNION ALL differ in their multipliers,
-    // so estimate() returns flat rows for these. Whoever sets such an estimate on the operator
-    // also sets the multipliers of the operator's groups to 1.
-    static bool isEstimatedInFlatRows(const LogicalOperator& op);
+    // Sets estimate(op) on `op`, whose children are attached and whose schema is computed. SKIP
+    // and LIMIT count flat rows, and the inputs of a UNION ALL differ in their multipliers, so
+    // estimate() returns flat rows for a LIMIT, an ORDER BY and a UNION ALL, and the multipliers
+    // of their groups become 1.
+    void setEstimate(LogicalOperator& op) const;
 
     // Inner-join estimates; callers that build a join of another type use the overload below.
     cardinality_t estimateHashJoin(const std::vector<binder::expression_pair>& joinConditions,

@@ -15,12 +15,6 @@ static bool isExtend(const planner::LogicalOperator& op) {
            op.getOperatorType() == planner::LogicalOperatorType::PACKED_EXTEND;
 }
 
-static void clearMultipliers(planner::Schema& schema) {
-    for (auto i = 0u; i < schema.getNumGroups(); ++i) {
-        schema.getGroup(i)->setMultiplier(1);
-    }
-}
-
 void CardinalityUpdater::visitOperator(planner::LogicalOperator* op) {
     for (auto i = 0u; i < op->getNumChildren(); ++i) {
         visitOperator(op->getChild(i).get());
@@ -30,10 +24,8 @@ void CardinalityUpdater::visitOperator(planner::LogicalOperator* op) {
     op->computeFactorizedSchema();
     if (isExtend(*op)) {
         setNbrGroupMultiplier(op);
-    } else if (planner::CardinalityEstimator::isEstimatedInFlatRows(*op)) {
-        clearMultipliers(*op->getSchema());
     }
-    op->setCardinality(cardinalityEstimator.estimate(*op));
+    cardinalityEstimator.setEstimate(*op);
 }
 
 void CardinalityUpdater::setNbrGroupMultiplier(planner::LogicalOperator* extend) {
