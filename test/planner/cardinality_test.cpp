@@ -1097,6 +1097,22 @@ TEST_F(CardinalityTest, PlannerEstimatesDistinctNodeWithItsProperty) {
     }
 }
 
+// A shortest path search returns one path per destination at most: 8 persons from each of 8,
+// whatever recursive_pattern_factor says. ALL SHORTEST may return several.
+TEST_F(CardinalityTest, PlannerCapsShortestPathsByDestinations) {
+    auto getRows = [&](const std::string& type) {
+        const auto plan = getPlannerPlan(*conn,
+            "MATCH (a:person)-[e:knows* " + type + " 1..30]->(b:person) RETURN a.ID, b.ID");
+        return plan.getLastOperator()->getFlatCardinality();
+    };
+    for (const auto* factor : {"1", "100" /* the default, which ALL SHORTEST below runs with */}) {
+        ASSERT_TRUE(
+            conn->query(std::string("CALL recursive_pattern_factor=") + factor)->isSuccess());
+        EXPECT_LE(getRows("SHORTEST"), 64u) << factor;
+    }
+    EXPECT_GT(getRows("ALL SHORTEST"), 64u) << "at the default recursive_pattern_factor";
+}
+
 // A UNION ALL returns the rows of its inputs: 8 persons or their 14 knows edges, which stay
 // packed below it, and 3 organisations.
 TEST_F(CardinalityTest, PlannerEstimatesUnionAll) {

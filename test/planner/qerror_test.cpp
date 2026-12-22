@@ -67,9 +67,9 @@ static const std::vector<Shape> SHAPES = {
     {"SHORTEST between two keys",
         "MATCH " + HUB +
             "-[e:knows* SHORTEST 1..30]-(b:Person {id: 13194139534668}) RETURN length(e)",
-        38},
+        1.1},
     {"SHORTEST from one key", "MATCH " + HUB + "-[e:knows* SHORTEST 1..30]-(b:Person) RETURN b.id",
-        43},
+        1.2},
     {"ALL SHORTEST between two keys",
         "MATCH " + HUB +
             "-[e:knows* ALL SHORTEST 1..30]-(b:Person {id: 13194139534668}) RETURN length(e)",
