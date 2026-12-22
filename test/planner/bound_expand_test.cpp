@@ -79,6 +79,17 @@ TEST_F(BoundExpandTest, OuterWithOneRowPerBoundNodeNeedsNoLimit) {
     }
 }
 
+TEST_F(BoundExpandTest, DistinctOuterStartingFromEitherEndNeedsNoLimit) {
+    for (const auto* hint : {"HINT (a JOIN e) JOIN x ", "HINT a JOIN (e JOIN x) "}) {
+        for (const auto* outer : {"WITH DISTINCT a", "WITH DISTINCT a, a.fName AS n",
+                 "WITH DISTINCT a WHERE a.age > 20"}) {
+            auto plan = getRoot(std::string("MATCH (a:person)-[e:knows]->(x:person) ") + hint +
+                                outer + " MATCH (a)-[:knows]->(b:person) RETURN count(*)");
+            EXPECT_TRUE(hasBoundFlattenExtend(plan->getLastOperator().get())) << hint << outer;
+        }
+    }
+}
+
 TEST_F(BoundExpandTest, OuterRepeatingBoundNodeFallsBack) {
     // A second key or an UNWIND above lets the bound node repeat, so the outer is
     // untrusted again and the trust check fails closed: the hash-join path stays.

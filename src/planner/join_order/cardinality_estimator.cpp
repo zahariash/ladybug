@@ -213,6 +213,25 @@ uint64_t CardinalityEstimator::estimateAggregate(const LogicalAggregate& op) con
     return estimateNumGroups(op.getKeys(), *op.getChild(0));
 }
 
+static const PropertyExpression* asProperty(const Expression& key) {
+    return key.expressionType == ExpressionType::PROPERTY ? key.constPtrCast<PropertyExpression>() :
+                                                            nullptr;
+}
+
+// Whether `key` is a property of a variable whose internal ID is among `keys`: the ID decides
+// its value, so it adds no groups.
+static bool isDecidedByKeyedID(const Expression& key, const expression_vector& keys) {
+    const auto property = asProperty(key);
+    if (property == nullptr || property->isInternalID()) {
+        return false;
+    }
+    return std::ranges::any_of(keys, [&](const std::shared_ptr<Expression>& other) {
+        const auto id = asProperty(*other);
+        return id != nullptr && id->isInternalID() &&
+               id->getVariableName() == property->getVariableName();
+    });
+}
+
 // The number of distinct key combinations, bounded above by both the input rows and the product
 // of per-key domains. Any key with an unknown domain falls back to the input cardinality.
 cardinality_t CardinalityEstimator::estimateNumGroups(const expression_vector& keys,
@@ -220,6 +239,9 @@ cardinality_t CardinalityEstimator::estimateNumGroups(const expression_vector& k
     const auto childCard = static_cast<double>(childOp.getCardinality());
     auto domainProduct = 1.0;
     for (auto& key : keys) {
+        if (isDecidedByKeyedID(*key, keys)) {
+            continue;
+        }
         auto domain = getGroupKeyDomain(*key);
         if (!domain.has_value()) {
             return childOp.getCardinality();

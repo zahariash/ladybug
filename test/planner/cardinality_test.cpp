@@ -1085,6 +1085,18 @@ TEST_F(CardinalityTest, PlannerEstimatesDistinctCorrelatedNodes) {
         8u);
 }
 
+// A property of a node whose ID is a key adds no groups: 8 persons, whatever end of the 14 knows
+// edges the plan starts from.
+TEST_F(CardinalityTest, PlannerEstimatesDistinctNodeWithItsProperty) {
+    for (const auto* hint : {"HINT (a JOIN e) JOIN x", "HINT a JOIN (e JOIN x)"}) {
+        const auto match = std::string("MATCH (a:person)-[e:knows]->(x:person) ") + hint;
+        EXPECT_EQ(getPlannerEstimate(*conn, match + " WITH DISTINCT a, a.fName AS n RETURN n",
+                      planner::LogicalOperatorType::DISTINCT),
+            8u)
+            << hint;
+    }
+}
+
 // A UNION ALL returns the rows of its inputs: 8 persons or their 14 knows edges, which stay
 // packed below it, and 3 organisations.
 TEST_F(CardinalityTest, PlannerEstimatesUnionAll) {

@@ -63,7 +63,7 @@ static const std::vector<Shape> SHAPES = {
     {"knows*1..3", "MATCH " + HUB + "-[:knows*1..3]-(f:Person) RETURN f.id", 110},
     {"knows*2..2", "MATCH " + HUB + "-[:knows*2..2]-(f:Person) RETURN f.id", 2.6},
     {"knows*1..2, DISTINCT",
-        "MATCH " + HUB + "-[:knows*1..2]-(f:Person) WITH DISTINCT f RETURN f.id", 3.1},
+        "MATCH " + HUB + "-[:knows*1..2]-(f:Person) WITH DISTINCT f RETURN f.id", 1.3},
     {"SHORTEST between two keys",
         "MATCH " + HUB +
             "-[e:knows* SHORTEST 1..30]-(b:Person {id: 13194139534668}) RETURN length(e)",
