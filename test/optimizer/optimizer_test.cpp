@@ -595,6 +595,9 @@ TEST_F(OptimizerTest, LimitedProbeSideMasksBuildScan) {
     const Case cases[] = {
         {"MATCH (p:LimPerson) WITH p ORDER BY p.id LIMIT 5 " + hop, true, "10|60"},
         {"MATCH (p:LimPerson) WITH p ORDER BY p.id SKIP 2 LIMIT 5 " + hop, true, "10|80"},
+        {"MATCH (p:LimPerson) WITH p ORDER BY p.id LIMIT 50 MATCH (p)-[:LimKnows]->(q:LimPerson) "
+         "WHERE q.id < 40 RETURN count(*), sum(q.id)",
+            true, "72|1539"},
         {"MATCH (p:LimPerson) WITH p ORDER BY p.id LIMIT 100 " + hop, false, "200|9900"},
         {"MATCH (p:LimPerson) WITH p ORDER BY p.id SKIP 0 " + hop, false, "200|9900"},
     };

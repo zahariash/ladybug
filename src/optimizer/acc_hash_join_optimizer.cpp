@@ -224,12 +224,6 @@ static std::optional<cardinality_t> getRowCap(const LogicalOperator& root) {
     return cap <= DEFAULT_VECTOR_CAPACITY ? std::optional<cardinality_t>{cap} : std::nullopt;
 }
 
-static cardinality_t getProbeCardinality(const LogicalOperator& probeRoot) {
-    const auto cap = getRowCap(probeRoot);
-    return cap ? std::min<cardinality_t>(probeRoot.getCardinality(), *cap) :
-                 probeRoot.getCardinality();
-}
-
 static bool isProbeSideQualified(LogicalOperator* probeRoot) {
     if (probeRoot->getOperatorType() == LogicalOperatorType::ACCUMULATE) {
         // No Acc hash join if probe side has already been accumulated. This can be solved.
@@ -392,7 +386,40 @@ static std::shared_ptr<LogicalOperator> tryApplySemiMask(std::shared_ptr<Express
     return result;
 }
 
-static bool tryProbeToBuildHJSIP(LogicalOperator* op) {
+// The rows the scans of the join's nodes read on the build side when no mask covers them.
+static cardinality_t getNumRowsScannedByBuild(const LogicalHashJoin& hashJoin,
+    const CardinalityEstimator& cardinalityEstimator) {
+    cardinality_t numRows = 0;
+    for (auto& nodeID : hashJoin.getJoinNodeIDs()) {
+        for (auto scan : getScanNodeCandidates(*nodeID, hashJoin.getChild(1).get())) {
+            for (auto tableID : scan->constCast<LogicalScanNodeTable>().getTableIDs()) {
+                const auto stats = cardinalityEstimator.getTableStats(tableID);
+                if (stats != nullptr && stats->storageStats.has_value()) {
+                    numRows += stats->storageStats->getTableCard();
+                }
+            }
+        }
+    }
+    return numRows;
+}
+
+// The build side of a pattern matched after a LIMIT may be estimated at the rows that join the
+// limited rows, though its scans read whole tables until a mask covers them. So a limited probe
+// side is also compared with those tables.
+static bool isProbeSmallerThanBuild(const LogicalHashJoin& hashJoin,
+    const CardinalityEstimator& cardinalityEstimator) {
+    const auto& probeRoot = *hashJoin.getChild(0);
+    const auto buildCard = hashJoin.getChild(1)->getCardinality();
+    const auto cap = getRowCap(probeRoot);
+    if (!cap) {
+        return probeRoot.getCardinality() < buildCard;
+    }
+    return std::min<cardinality_t>(probeRoot.getCardinality(), *cap) <
+           std::max(buildCard, getNumRowsScannedByBuild(hashJoin, cardinalityEstimator));
+}
+
+static bool tryProbeToBuildHJSIP(LogicalOperator* op,
+    const CardinalityEstimator& cardinalityEstimator) {
     auto& hashJoin = op->cast<LogicalHashJoin>();
     if (subtreeHasSideEffects(*op->getChild(1))) {
         return false;
@@ -404,11 +431,9 @@ static bool tryProbeToBuildHJSIP(LogicalOperator* op) {
     // READ_FTABLE, one morsel per factorized-table row) to seed the build-side semi mask.
     // When the probe side is at least as large as the build side, the mask can prune at most
     // buildCard rows while materialization pays collect + rescan over probeCard rows, so the
-    // optimization cannot pay off: keep the plain pipelined hash join. Note that
-    // LimitPushDownOptimizer has already pushed eligible LIMITs onto the probe side and lowered
-    // its cardinality accordingly, so capped probes pass this comparison naturally.
+    // optimization cannot pay off: keep the plain pipelined hash join.
     // Planner::tryPlanLookupJoin relies on this condition for correlated node rescans.
-    if (getProbeCardinality(*hashJoin.getChild(0)) >= hashJoin.getChild(1)->getCardinality()) {
+    if (!isProbeSmallerThanBuild(hashJoin, cardinalityEstimator)) {
         return false;
     }
     auto probeRoot = hashJoin.getChild(0);
@@ -517,7 +542,7 @@ void HashJoinSIPOptimizer::visitHashJoin(LogicalOperator* op) {
     if (hashJoin.getSIPInfo().position == SemiMaskPosition::PROHIBIT_PROBE_TO_BUILD) {
         return;
     }
-    tryProbeToBuildHJSIP(op);
+    tryProbeToBuildHJSIP(op, cardinalityEstimator);
 }
 
 // A probe row whose key is missing from any build side produces no output, so each build side's
