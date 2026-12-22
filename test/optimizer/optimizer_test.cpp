@@ -575,6 +575,56 @@ TEST_F(OptimizerTest, RelScanFiltersNeighboursByMask) {
     }
 }
 
+TEST_F(OptimizerTest, LimitedProbeSideMasksBuildScan) {
+    for (auto stmt : {
+             "CREATE NODE TABLE LimPerson(id INT64, PRIMARY KEY(id));",
+             "CREATE REL TABLE LimKnows(FROM LimPerson TO LimPerson);",
+             "UNWIND range(0, 99) AS i CREATE (:LimPerson {id: i});",
+             "MATCH (a:LimPerson), (b:LimPerson) WHERE b.id = (a.id + 1) % 100 OR "
+             "b.id = (a.id + 7) % 100 CREATE (a)-[:LimKnows]->(b);",
+         }) {
+        auto result = conn->query(stmt);
+        ASSERT_TRUE(result->isSuccess()) << result->getErrorMessage();
+    }
+    const std::string hop = "MATCH (p)-[:LimKnows]->(q:LimPerson) RETURN count(*), sum(q.id)";
+    struct Case {
+        std::string query;
+        bool masked;
+        std::string expected;
+    };
+    const Case cases[] = {
+        {"MATCH (p:LimPerson) WITH p ORDER BY p.id LIMIT 5 " + hop, true, "10|60"},
+        {"MATCH (p:LimPerson) WITH p ORDER BY p.id SKIP 2 LIMIT 5 " + hop, true, "10|80"},
+        {"MATCH (p:LimPerson) WITH p ORDER BY p.id LIMIT 50 MATCH (p)-[:LimKnows]->(q:LimPerson) "
+         "WHERE q.id < 40 RETURN count(*), sum(q.id)",
+            true, "72|1539"},
+        {"MATCH (p:LimPerson) WITH p ORDER BY p.id LIMIT 100 " + hop, false, "200|9900"},
+        {"MATCH (p:LimPerson) WITH p ORDER BY p.id SKIP 0 " + hop, false, "200|9900"},
+    };
+    for (const auto& [query, masked, expected] : cases) {
+        auto plan = TestRunner::getLogicalPlan(query, *conn);
+        std::vector<planner::LogicalOperator*> maskers;
+        collectOperators(plan->getLastOperator().get(), planner::LogicalOperatorType::SEMI_MASKER,
+            maskers);
+        EXPECT_EQ(std::ranges::any_of(maskers,
+                      [](planner::LogicalOperator* masker) {
+                          return masker->getExpressionsForPrinting() == "p._ID";
+                      }),
+            masked)
+            << query;
+        for (auto enableSemiMask : {"true", "false"}) {
+            ASSERT_TRUE(
+                conn->query(std::string("CALL enable_semi_mask=") + enableSemiMask)->isSuccess());
+            auto result = conn->query(query);
+            ASSERT_TRUE(result->isSuccess()) << result->getErrorMessage();
+            EXPECT_EQ(TestHelper::convertResultToString(*result),
+                std::vector<std::string>{expected})
+                << query << " with enable_semi_mask=" << enableSemiMask;
+        }
+        ASSERT_TRUE(conn->query("CALL enable_semi_mask=true")->isSuccess());
+    }
+}
+
 // A prepared statement keeps its physical plan, and with it the semi masks, which were created
 // for the tables as they were then.
 TEST_F(OptimizerTest, CachedPlanMasksNodesAddedAfterIt) {

@@ -355,7 +355,7 @@ void Optimizer::optimize(planner::LogicalPlan* plan, main::ClientContext* contex
 
         if (context->getClientConfig()->enableSemiMask) {
             // HashJoinSIPOptimizer should be applied after optimizers that manipulate hash join.
-            auto hashJoinSIPOptimizer = HashJoinSIPOptimizer();
+            auto hashJoinSIPOptimizer = HashJoinSIPOptimizer(cardinalityEstimator);
             if (hashJoinSIPOptimizer.rewrite(plan)) {
                 // Build-to-probe semi-masks on RECURSIVE_EXTEND make filtered start/end joins
                 // guaranteed 1:1; re-run limit push-down so LIMIT caps the masked extend.
