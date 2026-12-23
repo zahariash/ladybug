@@ -723,29 +723,65 @@ std::optional<cardinality_t> CardinalityEstimator::getGroupKeyDomain(const Expre
     return {};
 }
 
+// The share of `numRows` rows that `left = right` keeps, when a key or the statistics tell it.
+static std::optional<double> getEqualitySelectivity(main::ClientContext* context,
+    cardinality_t numRows, const Expression& left, const Expression& right,
+    const std::unordered_map<common::table_id_t, PlannerTableStats>& tableStats) {
+    if (isPrimaryKey(left) || isPrimaryKey(right)) {
+        return 1.0 / static_cast<double>(atLeastOne(numRows));
+    }
+    if (const auto numDistinct = getPropertyNumDistinct(context, left, tableStats)) {
+        return 1.0 / static_cast<double>(*numDistinct);
+    }
+    return {};
+}
+
+// The share the negation of a predicate keeps, when the share of the predicate is known and
+// below 1. A share of 1 does not prove that every row matches: a column with one distinct value
+// fails `= c` for any other constant.
+static std::optional<double> getNegatedSelectivity(std::optional<double> selectivity) {
+    if (!selectivity.has_value() || *selectivity >= 1) {
+        return {};
+    }
+    return 1 - *selectivity;
+}
+
+// The share of `numRows` rows that `predicate` keeps, when the statistics tell it.
+static std::optional<double> getKnownSelectivity(main::ClientContext* context,
+    cardinality_t numRows, const Expression& predicate,
+    const std::unordered_map<common::table_id_t, PlannerTableStats>& tableStats) {
+    switch (predicate.expressionType) {
+    case ExpressionType::EQUALS:
+        return getEqualitySelectivity(context, numRows, *predicate.getChild(0),
+            *predicate.getChild(1), tableStats);
+    case ExpressionType::NOT_EQUALS:
+        return getNegatedSelectivity(getEqualitySelectivity(context, numRows,
+            *predicate.getChild(0), *predicate.getChild(1), tableStats));
+    case ExpressionType::NOT:
+        return getNegatedSelectivity(
+            getKnownSelectivity(context, numRows, *predicate.getChild(0), tableStats));
+    default:
+        // Ordered comparison against a folded constant uses the observed [min, max] range.
+        return getRangeSelectivity(context, predicate, tableStats);
+    }
+}
+
 uint64_t CardinalityEstimator::estimateFilter(const LogicalOperator& childPlan,
     const Expression& predicate) const {
+    const auto numRows = childPlan.getCardinality();
     if (predicate.expressionType == ExpressionType::EQUALS) {
         if (isPrimaryKey(*predicate.getChild(0)) || isPrimaryKey(*predicate.getChild(1))) {
             return 1;
-        } else {
-            const auto numDistinctValues = getTableStatsIfPossible(context, predicate, tableStats);
-            if (numDistinctValues.has_value()) {
-                return atLeastOne(childPlan.getCardinality() / numDistinctValues.value());
-            }
-            return atLeastOne(
-                childPlan.getCardinality() * PlannerKnobs::EQUALITY_PREDICATE_SELECTIVITY);
         }
-    } else {
-        // Ordered comparison against a folded constant uses the observed [min, max]
-        // range; everything else (parameters, unresolvable sides) keeps the fixed
-        // selectivity.
-        if (const auto selectivity = getRangeSelectivity(context, predicate, tableStats)) {
-            return atLeastOne(childPlan.getCardinality() * *selectivity);
+        const auto numDistinctValues = getTableStatsIfPossible(context, predicate, tableStats);
+        if (numDistinctValues.has_value()) {
+            return atLeastOne(numRows / numDistinctValues.value());
         }
-        return atLeastOne(
-            childPlan.getCardinality() * PlannerKnobs::NON_EQUALITY_PREDICATE_SELECTIVITY);
+        return atLeastOne(numRows * PlannerKnobs::EQUALITY_PREDICATE_SELECTIVITY);
     }
+    const auto selectivity = getKnownSelectivity(context, numRows, predicate, tableStats);
+    return atLeastOne(
+        numRows * selectivity.value_or(PlannerKnobs::NON_EQUALITY_PREDICATE_SELECTIVITY));
 }
 
 static cardinality_t skipAndLimit(cardinality_t cardinality, const Expression* skipNum,

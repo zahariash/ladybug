@@ -47,7 +47,8 @@ static const std::vector<Shape> SHAPES = {
         "MATCH (p:Post) WHERE p.length = 0 OR (p.length > 100 AND p.browserUsed = 'Firefox') "
         "RETURN p.id",
         9.6},
-    {"<> on keys", "MATCH (a:Person)-[:knows]->(b:Person) WHERE a.id <> b.id RETURN b.id", 11},
+    {"<> on keys", "MATCH (a:Person)-[:knows]->(b:Person) WHERE a.id <> b.id RETURN b.id", 1.1},
+    {"<>, skewed string", "MATCH (p:Person) WHERE p.browserUsed <> 'Firefox' RETURN p.id", 1.4},
     {"range on a rel property",
         "MATCH (f:Forum)-[m:hasMember]->(p:Person) WHERE m.joinDate > 20120601000000000 "
         "RETURN p.id",
@@ -76,13 +77,13 @@ static const std::vector<Shape> SHAPES = {
         9.5},
     {"ALL SHORTEST from one key",
         "MATCH " + HUB + "-[e:knows* ALL SHORTEST 1..30]-(b:Person) RETURN b.id", 4.7},
-    {"IC5: friends", IC5_FRIENDS + "RETURN friend.id", 26},
+    {"IC5: friends", IC5_FRIENDS + "RETURN friend.id", 2.6},
     {"IC5: distinct friends", IC5_FRIENDS + "WITH DISTINCT friend RETURN friend.id", 3.6},
-    {"IC5: memberships", IC5_FORUMS + "RETURN forum.id", 19},
-    {"IC5: forums", IC5_FORUMS + "WITH forum, collect(friend.id) AS friends RETURN forum.id", 280},
-    {"IC5: posts", IC5_POSTS + "RETURN forum.id", 290},
+    {"IC5: memberships", IC5_FORUMS + "RETURN forum.id", 1.9},
+    {"IC5: forums", IC5_FORUMS + "WITH forum, collect(friend.id) AS friends RETURN forum.id", 28},
+    {"IC5: posts", IC5_POSTS + "RETURN forum.id", 28},
     {"IC5: post counts",
-        IC5_POSTS + "WITH forum, count(post) AS postCount RETURN forum.id, postCount", 280},
+        IC5_POSTS + "WITH forum, count(post) AS postCount RETURN forum.id, postCount", 28},
 };
 
 class QErrorTest : public DBTest {
