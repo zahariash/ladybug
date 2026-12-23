@@ -37,15 +37,18 @@ public:
 
     common::cardinality_t getTableCard() const { return cardinality; }
 
+    // A reader can hold a column ID from before a checkpoint renumbered the columns: one past
+    // the last column has no statistics.
     common::cardinality_t getNumDistinctValues(common::column_id_t columnID) const {
-        DASSERT(columnID < columnStats.size());
-        return columnStats[columnID].getNumDistinctValues();
+        return columnID < columnStats.size() ? columnStats[columnID].getNumDistinctValues() : 0;
     }
 
     // Observed [min, max] of a column, for range-selectivity estimation. Empty when the
     // column saw no non-null values or its type is not min/max-tracked.
     std::optional<std::pair<double, double>> getColumnMinMax(common::column_id_t columnID) const {
-        DASSERT(columnID < columnStats.size());
+        if (columnID >= columnStats.size()) {
+            return {};
+        }
         const auto& min = columnStats[columnID].getMinValue();
         const auto& max = columnStats[columnID].getMaxValue();
         if (!min.has_value() || !max.has_value()) {
@@ -69,6 +72,12 @@ public:
         DASSERT(lhs < columnStats.size() && rhs < columnStats.size());
         std::swap(columnStats[lhs], columnStats[rhs]);
     }
+
+    size_t getNumColumns() const { return columnStats.size(); }
+
+    // Keeps the statistics of `columnIDs`, each named once, in that order, so they stay at
+    // their columns' positions when a checkpoint drops or renumbers columns.
+    void keepColumns(const std::vector<common::column_id_t>& columnIDs);
 
     void serialize(common::Serializer& serializer) const;
     TableStats deserialize(common::Deserializer& deserializer);

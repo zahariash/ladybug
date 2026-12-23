@@ -1,10 +1,14 @@
 #include "storage/table/node_group_collection.h"
 
+#include <numeric>
+
+#include "common/exception/runtime.h"
 #include "common/vector/value_vector.h"
 #include "storage/table/chunked_node_group.h"
 #include "storage/table/csr_node_group.h"
 #include "storage/table/table.h"
 #include "transaction/transaction.h"
+#include <format>
 
 using namespace lbug::common;
 using namespace lbug::transaction;
@@ -256,6 +260,7 @@ void NodeGroupCollection::checkpoint(MemoryManager& memoryManager,
         typesAfterCheckpoint.push_back(types[state.columnIDs[i]].copy());
     }
     types = std::move(typesAfterCheckpoint);
+    stats.keepColumns(state.columnIDs);
 }
 
 void NodeGroupCollection::reclaimStorage(PageAllocator& pageAllocator) const {
@@ -324,6 +329,18 @@ void NodeGroupCollection::deserialize(Deserializer& deSer, MemoryManager& memory
     }
     for (auto& nodeGroup : nodeGroups.getAllGroups(lock)) {
         numTotalRows += nodeGroup->getNumRows();
+    }
+    if (stats.getNumColumns() < types.size()) {
+        throw RuntimeException(std::format("The statistics of a table cover {} columns, but it "
+                                           "has {}. The database file may be corrupted.",
+            stats.getNumColumns(), types.size()));
+    }
+    // Older files can hold statistics entries past the last column. A column added later would
+    // read one of them.
+    if (stats.getNumColumns() > types.size()) {
+        std::vector<column_id_t> columnIDs(types.size());
+        std::iota(columnIDs.begin(), columnIDs.end(), 0);
+        stats.keepColumns(columnIDs);
     }
 }
 
