@@ -2055,6 +2055,75 @@ TEST_F(WalTest, ZeroBlockInsideLastCommitIsATornTail) {
     EXPECT_EQ(res->getNext()->getValue(0)->getValue<int64_t>(), 0);
 }
 
+// Appends zeros up to `minEnd` at least, in whole empty frames, then an intact record.
+static void appendZerosAndRecord(const std::string& walPath, uint64_t minEnd,
+    const lbug::storage::WALRecord& record) {
+    const auto size = std::filesystem::file_size(walPath);
+    const uint64_t emptyFrameSize = 2 * sizeof(uint64_t);
+    const std::vector<char> zeros(
+        (minEnd - size + emptyFrameSize - 1) / emptyFrameSize * emptyFrameSize, 0);
+    {
+        std::ofstream wal{walPath, std::ios::binary | std::ios::app};
+        wal.write(zeros.data(), static_cast<std::streamsize>(zeros.size()));
+    }
+    appendWALRecord(walPath, record, true);
+}
+
+// The block that held the end of the last sync can lose the bytes written to it afterwards while
+// later blocks survive. The zeros then start where a record would and end with the block.
+TEST_F(WalTest, ZerosFromTheLastSyncToTheBlockEndAreATornTail) {
+    if (inMemMode || systemConfig->checkpointThreshold == 0 || !systemConfig->enableChecksums) {
+        GTEST_SKIP();
+    }
+    commitTornTailTables(*conn);
+    conn.reset();
+    database.reset();
+    const auto walPath = lbug::storage::StorageUtils::getWALFilePath(databasePath);
+    const uint64_t blockSize = 4096;
+    const auto blockEnd = (std::filesystem::file_size(walPath) / blockSize + 1) * blockSize;
+    appendZerosAndRecord(walPath, blockEnd, lbug::storage::BeginTransactionRecord{});
+    createDBAndConn();
+    EXPECT_EQ(tornTailTableCount(*conn), 3u);
+}
+
+TEST_F(WalTest, ZerosToTheBlockEndBeforeCheckpointRecordRefuseToOpen) {
+    if (inMemMode || systemConfig->checkpointThreshold == 0 || !systemConfig->enableChecksums) {
+        GTEST_SKIP();
+    }
+    commitTornTailTables(*conn);
+    conn.reset();
+    database.reset();
+    const auto walPath = lbug::storage::StorageUtils::getWALFilePath(databasePath);
+    const uint64_t blockSize = 4096;
+    const auto blockEnd = (std::filesystem::file_size(walPath) / blockSize + 1) * blockSize;
+    appendZerosAndRecord(walPath, blockEnd,
+        lbug::storage::CheckpointRecord{lbug::storage::WAL::CHECKPOINT_BUNDLE_FORMAT_VERSION});
+    const auto damagedWAL = readWALBytes(walPath);
+    EXPECT_THROW(createDBAndConn(), lbug::common::Exception);
+    EXPECT_EQ(readWALBytes(walPath), damagedWAL);
+}
+
+// Zeros that stop inside the block are not what a lost block leaves.
+TEST_F(WalTest, ZerosEndingInsideABlockRefuseToOpen) {
+    if (inMemMode || systemConfig->checkpointThreshold == 0 || !systemConfig->enableChecksums) {
+        GTEST_SKIP();
+    }
+    commitTornTailTables(*conn);
+    conn.reset();
+    database.reset();
+    const auto walPath = lbug::storage::StorageUtils::getWALFilePath(databasePath);
+    const auto size = std::filesystem::file_size(walPath);
+    ASSERT_LT(size % 4096, 4096 - 64);
+    const lbug::storage::BeginTransactionRecord record;
+    appendZerosAndRecord(walPath, size + 32, record);
+    while (std::filesystem::file_size(walPath) <= (size / 4096 + 1) * 4096) {
+        appendWALRecord(walPath, record, true);
+    }
+    const auto damagedWAL = readWALBytes(walPath);
+    EXPECT_THROW(createDBAndConn(), lbug::common::Exception);
+    EXPECT_EQ(readWALBytes(walPath), damagedWAL);
+}
+
 // A damaged record whose own data holds an aligned block of zeros is taken for a hole, so lenient
 // replay drops it and the commits after it: group commit can leave later commits of the same sync
 // intact after a real hole, so the rule cannot tell the two apart.
