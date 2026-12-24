@@ -66,6 +66,39 @@
 ---- 1
 7
 
+-CASE RepeatedKeyKeepsEachRowOnce
+-STATEMENT CREATE NODE TABLE R (ID INT64, g INT64, PRIMARY KEY(ID));
+---- ok
+-STATEMENT CREATE ART INDEX r_g FOR (r:R) ON (r.g);
+---- ok
+-STATEMENT COPY R FROM (UNWIND range(1, 5000) AS i RETURN i, i % 100);
+---- ok
+# The rows join key 1 out of order. Its 100 rows are few enough for an index scan.
+-STATEMENT MATCH (r:R) WHERE r.g = 0 AND r.ID > 2500 SET r.g = 1;
+---- ok
+-STATEMENT MATCH (r:R) WHERE r.g = 0 SET r.g = 1;
+---- ok
+-STATEMENT MATCH (r:R) WHERE r.ID % 200 = 0 SET r.g = 2;
+---- ok
+-STATEMENT MATCH (r:R) WHERE r.ID % 200 = 0 SET r.g = 1;
+---- ok
+-STATEMENT MATCH (r:R) WHERE r.g = 1 RETURN count(*), count(DISTINCT r.ID), sum(r.ID);
+---- 1
+100|100|250050
+-STATEMENT CHECKPOINT;
+---- ok
+-RELOADDB
+-STATEMENT MATCH (r:R) WHERE r.ID % 200 = 0 SET r.g = 2;
+---- ok
+-STATEMENT MATCH (r:R) WHERE r.ID % 400 = 0 SET r.g = 1;
+---- ok
+-STATEMENT MATCH (r:R) WHERE r.g = 1 RETURN count(*), count(DISTINCT r.ID), sum(r.ID);
+---- 1
+87|87|216250
+-STATEMENT MATCH (r:R) WHERE r.g = 2 RETURN count(*);
+---- 1
+63
+
 -CASE ConcurrentWritersRollBackOnlyTheirOwnIndexChanges
 -STATEMENT CREATE NODE TABLE P (ID INT64, name STRING, PRIMARY KEY(ID));
 ---- ok
