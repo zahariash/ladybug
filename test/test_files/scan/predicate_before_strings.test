@@ -516,3 +516,41 @@
 ---- 1
 28|38182|t0|t1839
 
+
+-CASE ScanStringsThroughSelection
+-STATEMENT CALL threads=1;
+---- ok
+-STATEMENT CREATE NODE TABLE G(id INT64, s STRING, c STRING, k STRING, st STRUCT(t STRING), PRIMARY KEY(id));
+---- ok
+-STATEMENT COPY G FROM (UNWIND range(0, 20479) AS i RETURN i, CASE WHEN i % 11 = 0 THEN NULL ELSE 'text ' + string(i) + ' ' + repeat('x', 100) END, 'c' + string(i % 10), 'same', {t: 't' + string(i)});
+---- ok
+-STATEMENT CHECKPOINT;
+---- ok
+-STATEMENT MATCH (n:G) RETURN count(*), count(n.s), sum(CASE WHEN n.s = 'text ' + string(n.id) + ' ' + repeat('x', 100) THEN 1 ELSE 0 END), sum(CASE WHEN n.c = 'c' + string(n.id % 10) THEN 1 ELSE 0 END), sum(CASE WHEN n.k = 'same' THEN 1 ELSE 0 END), sum(CASE WHEN n.st.t = 't' + string(n.id) THEN 1 ELSE 0 END);
+---- 1
+20480|18618|18618|20480|20480|20480
+-STATEMENT MATCH (n:G) WHERE n.id % 7 = 3 DELETE n;
+---- ok
+-STATEMENT MATCH (n:G) RETURN count(*), count(n.s), sum(CASE WHEN n.s = 'text ' + string(n.id) + ' ' + repeat('x', 100) THEN 1 ELSE 0 END), sum(CASE WHEN n.c = 'c' + string(n.id % 10) THEN 1 ELSE 0 END), sum(CASE WHEN n.k = 'same' THEN 1 ELSE 0 END), sum(CASE WHEN n.st.t = 't' + string(n.id) THEN 1 ELSE 0 END);
+---- 1
+17554|15958|15958|17554|17554|17554
+-STATEMENT MATCH (n:G) WHERE n.id < 4096 AND n.id % 100 <> 5 DELETE n;
+---- ok
+-STATEMENT MATCH (n:G) RETURN count(*), count(n.s), sum(CASE WHEN n.s = 'text ' + string(n.id) + ' ' + repeat('x', 100) THEN 1 ELSE 0 END), sum(CASE WHEN n.c = 'c' + string(n.id % 10) THEN 1 ELSE 0 END), sum(CASE WHEN n.k = 'same' THEN 1 ELSE 0 END), sum(CASE WHEN n.st.t = 't' + string(n.id) THEN 1 ELSE 0 END);
+---- 1
+14079|12800|12800|14079|14079|14079
+-STATEMENT MATCH (n:G) WHERE n.id >= 4096 AND n.id < 6144 AND (n.id < 5000 OR n.id > 5100) DELETE n;
+---- ok
+-STATEMENT MATCH (n:G) RETURN count(*), count(n.s), sum(CASE WHEN n.s = 'text ' + string(n.id) + ' ' + repeat('x', 100) THEN 1 ELSE 0 END), sum(CASE WHEN n.c = 'c' + string(n.id % 10) THEN 1 ELSE 0 END), sum(CASE WHEN n.k = 'same' THEN 1 ELSE 0 END), sum(CASE WHEN n.st.t = 't' + string(n.id) THEN 1 ELSE 0 END);
+---- 1
+12410|11283|11283|12410|12410|12410
+-STATEMENT MATCH (n:G) WHERE n.id >= 8192 AND n.id < 10240 AND n.id <> 8192 AND n.id <> 10239 DELETE n;
+---- ok
+-STATEMENT MATCH (n:G) RETURN count(*), count(n.s), sum(CASE WHEN n.s = 'text ' + string(n.id) + ' ' + repeat('x', 100) THEN 1 ELSE 0 END), sum(CASE WHEN n.c = 'c' + string(n.id % 10) THEN 1 ELSE 0 END), sum(CASE WHEN n.k = 'same' THEN 1 ELSE 0 END), sum(CASE WHEN n.st.t = 't' + string(n.id) THEN 1 ELSE 0 END);
+---- 1
+10657|9689|9689|10657|10657|10657
+-STATEMENT CHECKPOINT;
+---- ok
+-STATEMENT MATCH (n:G) RETURN count(*), count(n.s), sum(CASE WHEN n.s = 'text ' + string(n.id) + ' ' + repeat('x', 100) THEN 1 ELSE 0 END), sum(CASE WHEN n.c = 'c' + string(n.id % 10) THEN 1 ELSE 0 END), sum(CASE WHEN n.k = 'same' THEN 1 ELSE 0 END), sum(CASE WHEN n.st.t = 't' + string(n.id) THEN 1 ELSE 0 END);
+---- 1
+10657|9689|9689|10657|10657|10657

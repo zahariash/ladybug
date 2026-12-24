@@ -51,6 +51,12 @@ protected:
         common::ValueVector* resultVector, uint32_t posInVector) const override;
 
 private:
+    // Fills in the dictionary index of each position in offsetsToScan. The positions must be
+    // ascending, like the selection vector they come from.
+    void scanIndices(const SegmentState& indexState, common::offset_t startOffsetInSegment,
+        common::offset_t offsetInResult,
+        std::vector<std::pair<DictionaryChunk::string_index_t, uint64_t>>& offsetsToScan) const;
+
     bool canCheckpointInPlace(const SegmentState& state,
         const ColumnCheckpointState& checkpointState) const override;
 
