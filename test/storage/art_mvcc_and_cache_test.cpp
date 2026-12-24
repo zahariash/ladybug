@@ -59,6 +59,36 @@ protected:
     }
 };
 
+TEST_F(ArtMVCCAndCacheTest, RowsAddedOutOfOrderStayUniqueUnderAKey) {
+    auto* mm = MemoryManager::Get(*getClientContext(*conn));
+    ValueVector key(LogicalType::INT64(), mm);
+    key.state = DataChunkState::getSingleValueDataChunkState();
+    key.setValue<int64_t>(0, 7);
+    const auto keyBytes = ArtKey::encode(&key, 0).getBytes();
+    // A serialized leaf: prefix, row offsets in the order older versions wrote them, no children.
+    std::vector<uint8_t> tree;
+    tree.push_back(static_cast<uint8_t>(keyBytes.size()));
+    tree.insert(tree.end(), keyBytes.begin(), keyBytes.end());
+    for (const uint8_t byte : {5, 9, 7, 3, 8, 1, 0}) {
+        tree.push_back(byte);
+    }
+    auto index = ArtPrimaryKeyIndex::loadFromWAL(nullptr, nullptr,
+        IndexInfo{"idx", "ART", 0, {1}, {PhysicalTypeID::INT64}, false, true /* isBuiltin */},
+        tree);
+
+    ValueVector nodeID(LogicalType::INTERNAL_ID(), mm);
+    nodeID.state = key.state;
+    Index::UpdateState updateState;
+    for (const offset_t offset : {7, 1, 9, 3, 8, 4, 0, 12, 4}) {
+        nodeID.setValue<nodeID_t>(0, nodeID_t{offset, 0});
+        index->update(nullptr, nodeID, key, updateState);
+    }
+    std::vector<offset_t> rows;
+    ASSERT_TRUE(index->lookupAll(nullptr, &key, 0, rows, [](offset_t) { return true; }));
+    std::sort(rows.begin(), rows.end());
+    EXPECT_EQ(rows, (std::vector<offset_t>{0, 1, 3, 4, 7, 8, 9, 12}));
+}
+
 TEST_F(ArtMVCCAndCacheTest, PKArtDeleteReinsertSnapshotIsolationAndCheckpointPruning) {
     ASSERT_TRUE(conn->query("CALL enable_default_hash_index=false;")->isSuccess());
     ASSERT_TRUE(

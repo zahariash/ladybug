@@ -866,6 +866,23 @@ std::unique_ptr<ArtPrimaryKeyIndex> ArtPrimaryKeyIndex::createUniqueConstraintIn
     return createNewIndex(std::move(indexInfo));
 }
 
+void ArtPrimaryKeyIndex::addOverflowOffset(Node& node, offset_t offset) {
+    if (!node.overflowOffsets) {
+        node.overflowOffsets = std::make_unique<std::vector<offset_t>>();
+    }
+    auto& offsets = *node.overflowOffsets;
+    // Rows mostly arrive in ascending order.
+    if (offsets.empty() || offsets.back() < offset) {
+        offsets.push_back(offset);
+        return;
+    }
+    // Never end(), since the last row is not below offset.
+    const auto it = std::lower_bound(offsets.begin(), offsets.end(), offset);
+    if (*it != offset) {
+        offsets.insert(it, offset);
+    }
+}
+
 bool ArtPrimaryKeyIndex::insertInternal(const ArtKey& key, offset_t offset,
     visible_func isVisible) {
     DASSERT(!key.empty());
@@ -890,13 +907,7 @@ bool ArtPrimaryKeyIndex::insertInternal(const ArtKey& key, offset_t offset,
     // Retain older (deleted) offsets alongside the new offset so concurrent snapshot readers
     // continue to see the row version visible to their snapshot.
     mayHaveDeadEntries = true;
-    if (!node->overflowOffsets) {
-        node->overflowOffsets = std::make_unique<std::vector<offset_t>>();
-    }
-    if (std::find(node->overflowOffsets->begin(), node->overflowOffsets->end(), offset) ==
-        node->overflowOffsets->end()) {
-        node->overflowOffsets->push_back(offset);
-    }
+    addOverflowOffset(*node, offset);
     return true;
 }
 
@@ -910,13 +921,7 @@ void ArtPrimaryKeyIndex::insertSecondaryInternal(const ArtKey& key, offset_t off
     if (node->offset.value() == offset) {
         return;
     }
-    if (!node->overflowOffsets) {
-        node->overflowOffsets = std::make_unique<std::vector<offset_t>>();
-    }
-    if (std::find(node->overflowOffsets->begin(), node->overflowOffsets->end(), offset) ==
-        node->overflowOffsets->end()) {
-        node->overflowOffsets->push_back(offset);
-    }
+    addOverflowOffset(*node, offset);
 }
 
 bool ArtPrimaryKeyIndex::lookup(const ArtKey& key, offset_t& result,

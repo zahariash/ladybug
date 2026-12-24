@@ -215,6 +215,7 @@ private:
         };
 
         std::optional<common::offset_t> offset;
+        // The key's rows other than `offset`, ascending and without duplicates.
         std::unique_ptr<std::vector<common::offset_t>> overflowOffsets;
         std::vector<uint8_t> prefix;
         Kind kind = Kind::NODE4;
@@ -255,6 +256,7 @@ private:
 
     bool insertInternal(const ArtKey& key, common::offset_t offset, visible_func isVisible);
     void insertSecondaryInternal(const ArtKey& key, common::offset_t offset);
+    static void addOverflowOffset(Node& node, common::offset_t offset);
     static void validateIndexInfo(const IndexInfo& indexInfo);
     Node* findOrCreateLeaf(const std::vector<uint8_t>& key);
     bool lookup(const ArtKey& key, common::offset_t& result, const visible_func& isVisible) const;
