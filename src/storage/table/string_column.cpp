@@ -258,12 +258,7 @@ void StringColumn::scanFiltered(const SegmentState& state, offset_t startOffsetI
         const auto pos = resultVector->state->getSelVector()[i];
         if (pos >= offsetInResult && pos < offsetInResult + numValuesToScan &&
             !resultVector->isNull(pos)) {
-            // TODO(bmwinger): optimize index scans by grouping them when adjacent
-            const auto offsetInSegment = startOffsetInChunk + pos - offsetInResult;
-            string_index_t index = 0;
-            indexColumn->scanSegment(getChildState(state, ChildStateIndex::INDEX), offsetInSegment,
-                1, reinterpret_cast<uint8_t*>(&index));
-            offsetsToScan.emplace_back(index, pos);
+            offsetsToScan.emplace_back(0, pos);
         }
     }
 
@@ -271,9 +266,36 @@ void StringColumn::scanFiltered(const SegmentState& state, offset_t startOffsetI
         // All scanned values are null
         return;
     }
+    scanIndices(getChildState(state, ChildStateIndex::INDEX), startOffsetInChunk, offsetInResult,
+        offsetsToScan);
     dictionary.scan(getChildState(state, ChildStateIndex::OFFSET),
         getChildState(state, ChildStateIndex::DATA), offsetsToScan, resultVector,
         getChildState(state, ChildStateIndex::INDEX).metadata);
+}
+
+void StringColumn::scanIndices(const SegmentState& indexState, offset_t startOffsetInSegment,
+    offset_t offsetInResult,
+    std::vector<std::pair<string_index_t, uint64_t>>& offsetsToScan) const {
+    // Decoding a few unneeded indices is cheaper than a separate page access for each needed one.
+    static constexpr uint64_t MAX_SPAN_PER_ROW = 16;
+    DASSERT(
+        std::ranges::is_sorted(offsetsToScan, {}, &std::pair<string_index_t, uint64_t>::second));
+    const auto firstPos = offsetsToScan.front().second;
+    const auto firstOffset = startOffsetInSegment + firstPos - offsetInResult;
+    const auto span = offsetsToScan.back().second - firstPos + 1;
+    if (offsetsToScan.size() == 1 || span > offsetsToScan.size() * MAX_SPAN_PER_ROW) {
+        for (auto& [index, pos] : offsetsToScan) {
+            indexColumn->scanSegment(indexState, firstOffset + pos - firstPos, 1,
+                reinterpret_cast<uint8_t*>(&index));
+        }
+        return;
+    }
+    const auto indices = std::make_unique_for_overwrite<string_index_t[]>(span);
+    indexColumn->scanSegment(indexState, firstOffset, span,
+        reinterpret_cast<uint8_t*>(indices.get()));
+    for (auto& [index, pos] : offsetsToScan) {
+        index = indices[pos - firstPos];
+    }
 }
 
 bool StringColumn::canCheckpointInPlace(const SegmentState& state,
