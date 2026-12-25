@@ -3,6 +3,7 @@ add_library(lbug_storage_buffer_manager
         vm_region.cpp
         buffer_manager.cpp
         memory_manager.cpp
+        spill_space.cpp
         spiller.cpp)
 
 set(ALL_OBJECT_FILES

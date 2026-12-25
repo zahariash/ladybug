@@ -6,6 +6,7 @@
 #include "common/copy_constructors.h"
 #include "common/in_mem_overflow_buffer.h"
 #include "processor/operator/aggregate/aggregate_hash_table.h"
+#include "processor/operator/aggregate/aggregate_spiller.h"
 #include "processor/operator/aggregate/base_aggregate.h"
 
 namespace lbug {
@@ -47,8 +48,10 @@ public:
 
     // Folds each partition's distinct values into its aggregate state. Can run concurrently, once
     // all values have been appended.
-    void finalizePartitions(storage::MemoryManager* memoryManager,
-        const std::vector<AggregateInfo>& aggInfos);
+    void finalizePartitions(const main::ClientContext& context);
+
+    // Has to be called once all values are appended and before finalizePartitions.
+    void prepareFinalize() { spiller.prepareFinalize(); }
 
     bool isReadyForFinalization() const { return readyForFinalization; }
 
@@ -57,6 +60,8 @@ protected:
         struct DistinctData {
             std::unique_ptr<HashTableQueue> queue;
             std::unique_ptr<function::AggregateState> state;
+            // The values merged so far, if any.
+            std::unique_ptr<AggregateHashTable> values;
         };
         std::mutex mtx;
         std::vector<DistinctData> distinctTables;
@@ -70,6 +75,7 @@ protected:
 
         void appendTuples(const FactorizedTable& factorizedTable,
             ft_col_offset_t hashOffset) override;
+        void appendTable(FactorizedTable& table, ft_col_offset_t hashOffset) override;
         void appendDistinctTuple(size_t, std::span<uint8_t>, common::hash_t) override;
         void appendOverflow(common::InMemOverflowBuffer&& overflowBuffer) override;
 
@@ -79,8 +85,16 @@ protected:
     };
 
 private:
+    AggregateSpiller::MergedTuples mergeQueues(uint64_t partitionIdx);
+    void finalizeSpilledPartitions(const main::ClientContext& context,
+        common::InMemOverflowBuffer& localOverflowBuffer);
+
+private:
+    storage::MemoryManager* memoryManager;
+    std::vector<common::LogicalType> inputTypes;
     bool hasDistinct;
     std::vector<Partition> globalPartitions;
+    AggregateSpiller spiller;
     std::vector<SimpleAggregatePartitioningData> partitioningData;
     common::InMemOverflowBuffer aggregateOverflowBuffer;
     std::vector<std::unique_ptr<function::AggregateState>> globalAggregateStates;
@@ -116,6 +130,8 @@ public:
 
     void executeInternal(ExecutionContext* context) override;
 
+    void finalizeInternal(ExecutionContext* context) override;
+
     std::unique_ptr<PhysicalOperator> copy() override {
         return make_unique<SimpleAggregate>(sharedState, copyVector(aggregateFunctions),
             copyVector(aggInfos), children[0]->copy(), id, printInfo->copy());
@@ -143,16 +159,14 @@ class SimpleAggregateFinalize final : public Sink {
 
 public:
     SimpleAggregateFinalize(std::shared_ptr<SimpleAggregateSharedState> sharedState,
-        std::vector<AggregateInfo> aggInfos, physical_op_id id,
-        std::unique_ptr<OPPrintInfo> printInfo)
-        : Sink{type_, id, std::move(printInfo)}, sharedState{std::move(sharedState)},
-          aggInfos{std::move(aggInfos)} {}
+        physical_op_id id, std::unique_ptr<OPPrintInfo> printInfo)
+        : Sink{type_, id, std::move(printInfo)}, sharedState{std::move(sharedState)} {}
 
     SimpleAggregateFinalize(std::shared_ptr<SimpleAggregateSharedState> sharedState,
-        std::vector<AggregateInfo> aggInfos, std::unique_ptr<PhysicalOperator> child,
-        physical_op_id id, std::unique_ptr<OPPrintInfo> printInfo)
+        std::unique_ptr<PhysicalOperator> child, physical_op_id id,
+        std::unique_ptr<OPPrintInfo> printInfo)
         : Sink{type_, std::move(child), id, std::move(printInfo)},
-          sharedState{std::move(sharedState)}, aggInfos{std::move(aggInfos)} {}
+          sharedState{std::move(sharedState)} {}
 
     bool isSource() const override { return true; }
 
@@ -169,13 +183,12 @@ public:
     // operator, and physical-plan caching relies on copy() producing a complete tree; dropping
     // the child here would silently remove whole pipelines from cloned plans.
     std::unique_ptr<PhysicalOperator> copy() override {
-        return std::make_unique<SimpleAggregateFinalize>(sharedState, copyVector(aggInfos),
-            children[0]->copy(), id, printInfo->copy());
+        return std::make_unique<SimpleAggregateFinalize>(sharedState, children[0]->copy(), id,
+            printInfo->copy());
     }
 
 private:
     std::shared_ptr<SimpleAggregateSharedState> sharedState;
-    std::vector<AggregateInfo> aggInfos;
     std::vector<std::unique_ptr<function::AggregateState>> globalAggregateStates;
 };
 

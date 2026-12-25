@@ -3,6 +3,7 @@
 #include <mutex>
 
 #include "aggregate_input.h"
+#include "aggregate_spiller.h"
 #include "common/mpsc_queue.h"
 #include "function/aggregate_function.h"
 #include "processor/operator/sink.h"
@@ -15,6 +16,7 @@ class ClientContext;
 }
 namespace processor {
 class AggregateHashTable;
+class SpilledTuples;
 
 size_t getNumPartitionsForParallelism(main::ClientContext* context);
 
@@ -52,12 +54,19 @@ protected:
 
     ~BaseAggregateSharedState() = default;
 
+    // Frees the memory that tuples in the queues point to.
+    void clearOverflow() {
+        std::unique_ptr<common::InMemOverflowBuffer> buffer;
+        while (overflow.pop(buffer)) {}
+    }
+
     void finalizeAggregateHashTable(const AggregateHashTable& localHashTable);
 
     // There is one partition per configured thread, and most of them receive no tuples when there
-    // are few groups, so a queue allocates its first block on the first appendTuple. mergeInto()
-    // and clear() leave the queue empty, and it can take tuples again. appendTuple may run on
-    // several threads at once; mergeInto, clear and empty only once all appends have finished.
+    // are few groups, so a queue allocates its first block on the first appendTuple. mergeInto(),
+    // spillInto() and clear() leave the queue empty, and it can take tuples again. appendTuple may
+    // run on several threads at once, and mergeFullBlocksInto on one of them; mergeInto, spillInto,
+    // clear and empty only once all appends have finished.
     class HashTableQueue {
     public:
         HashTableQueue(storage::MemoryManager* memoryManager, FactorizedTableSchema tableSchema)
@@ -73,6 +82,12 @@ protected:
 
         void mergeInto(AggregateHashTable& hashTable);
 
+        void mergeFullBlocksInto(AggregateHashTable& hashTable,
+            AggregateSpiller::MergedTuples& merged);
+
+        // Also spills the tuples that were already merged into a table, if there is one.
+        void spillInto(SpilledTuples& spilledTuples, const AggregateHashTable* mergedTuples);
+
         void clear();
 
         bool empty() const {
@@ -84,30 +99,35 @@ protected:
         struct TupleBlock {
             TupleBlock(storage::MemoryManager* memoryManager, FactorizedTableSchema tableSchema)
                 : numTuplesReserved{0}, numTuplesWritten{0},
-                  table{memoryManager, std::move(tableSchema)} {
+                  table{std::make_unique<FactorizedTable>(memoryManager, std::move(tableSchema))},
+                  capacity{table->getNumTuplesPerBlock()} {
                 // Start at a fixed capacity of one full block (so that concurrent writes are safe).
                 // If it is not filled, we resize it to the actual capacity before writing it to the
                 // hashTable
-                table.resize(table.getNumTuplesPerBlock());
+                table->resize(capacity);
             }
             // numTuplesReserved may be greater than the capacity of the factorizedTable
             // if threads try to write to it while a new block is being allocated
             // So it should not be relied on for anything other than reserving tuples
             std::atomic<uint64_t> numTuplesReserved;
             // Set after the tuple has been written to the block.
-            // Once numTuplesWritten == factorizedTable.getNumTuplesPerBlock() all writes have
-            // finished
+            // Once numTuplesWritten == capacity all writes have finished
             std::atomic<uint64_t> numTuplesWritten;
-            FactorizedTable table;
+            // Unset once merged by mergeFullBlocksInto.
+            std::unique_ptr<FactorizedTable> table;
+            const uint64_t capacity;
         };
         storage::MemoryManager* memoryManager;
         FactorizedTableSchema tableSchema;
         common::MPSCQueue<TupleBlock*> queuedTuples;
         // When queueing tuples, they are always added to the headBlock until the headBlock is full
-        // (numTuplesReserved >= factorizedTable.getNumTuplesPerBlock()), then pushed into the
+        // (numTuplesReserved >= capacity), then pushed into the
         // queuedTuples (at which point, the numTuplesReserved may not be equal to the
         // numTuplesWritten). nullptr until the first tuple and after mergeInto() or clear().
         std::atomic<TupleBlock*> headBlock;
+        // Blocks without memory for tuples, kept because appendTuple may still look at one that was
+        // the head block.
+        std::vector<std::unique_ptr<TupleBlock>> mergedBlocks;
         // Serializes installing the first block, so that threads flushing into an empty queue at
         // the same time don't each allocate one.
         std::mutex firstBlockMtx;

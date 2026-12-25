@@ -5,7 +5,9 @@
 
 #include "binder/expression/expression_util.h"
 #include "common/assert.h"
+#include "common/exception/interrupt.h"
 #include "common/types/types.h"
+#include "common/vector/row_overflow.h"
 #include "main/client_context.h"
 #include "processor/execution_context.h"
 #include "processor/operator/aggregate/aggregate_hash_table.h"
@@ -45,17 +47,72 @@ HashAggregateInfo::HashAggregateInfo(const HashAggregateInfo& other)
     : flatKeysPos{other.flatKeysPos}, unFlatKeysPos{other.unFlatKeysPos},
       dependentKeysPos{other.dependentKeysPos}, tableSchema{other.tableSchema.copy()} {}
 
+// The tables to spill: the distinct values of each function, and the groups. Empty if not possible.
+static std::vector<std::optional<AggregateSpiller::Table>> getTablesToSpill(
+    const FactorizedTableSchema& groupSchema, const std::vector<LogicalType>& keyTypes,
+    const std::vector<LogicalType>& payloadTypes, const std::vector<AggregateFunction>& functions,
+    std::span<const AggregateInfo> aggregateInfos) {
+    auto columnTypes = LogicalType::copy(keyTypes);
+    for (const auto& type : payloadTypes) {
+        columnTypes.push_back(type.copy());
+    }
+    std::vector<std::optional<AggregateSpiller::Table>> tables;
+    AggregateSpiller::Table groups{groupSchema.copy(), {}};
+    for (auto i = 0u; i < columnTypes.size(); i++) {
+        groups.schema.setMayContainsNullsToTrue(i);
+    }
+    SpilledTuples::addOverflowColumns(columnTypes, groups.overflowColumns);
+    for (auto i = 0u; i < functions.size(); i++) {
+        const auto& stateOverflow = functions[i].stateOverflow;
+        const auto inputType = std::make_shared<LogicalType>(aggregateInfos[i].inputType.copy());
+        const auto hasInput = inputType->getLogicalTypeID() != LogicalTypeID::ANY;
+        if (!stateOverflow || (hasInput && !RowOverflow::isSupported(*inputType))) {
+            return {};
+        }
+        if (stateOverflow->write) {
+            // Merging the groups leaves out the states of distinct functions.
+            groups.mergingCopiesOverflow |= !functions[i].isFunctionDistinct();
+            groups.overflowColumns.push_back({static_cast<idx_t>(columnTypes.size() + i),
+                [write = stateOverflow->write, inputType](const uint8_t* state,
+                    RowOverflowWriter& writer) { write(state, *inputType, writer); },
+                [read = stateOverflow->read, inputType](uint8_t* state, RowOverflowReader& reader) {
+                    read(state, *inputType, reader);
+                }});
+        }
+        if (!functions[i].isFunctionDistinct()) {
+            tables.emplace_back();
+            continue;
+        }
+        auto distinctTypes = LogicalType::copy(keyTypes);
+        distinctTypes.push_back(inputType->copy());
+        AggregateSpiller::Table distinctValues{
+            AggregateHashTableUtils::getTableSchemaForKeys(keyTypes, *inputType), {}};
+        distinctValues.numStateBytesPerTuple =
+            AggregateSpiller::getNumStateBytesPerValue(functions[i], *inputType);
+        SpilledTuples::addOverflowColumns(distinctTypes, distinctValues.overflowColumns);
+        tables.push_back(std::move(distinctValues));
+    }
+    if (!std::ranges::all_of(columnTypes, RowOverflow::isSupported)) {
+        return {};
+    }
+    tables.push_back(std::move(groups));
+    return tables;
+}
+
 HashAggregateSharedState::HashAggregateSharedState(main::ClientContext* context,
     HashAggregateInfo hashAggInfo,
     const std::vector<function::AggregateFunction>& aggregateFunctions,
     std::span<AggregateInfo> aggregateInfos, std::vector<LogicalType> keyTypes,
     std::vector<LogicalType> payloadTypes)
     : BaseAggregateSharedState{aggregateFunctions, getNumPartitionsForParallelism(context)},
+      memoryManager{MemoryManager::Get(*context)},
+      spiller{context, getTablesToSpill(hashAggInfo.tableSchema, keyTypes, payloadTypes,
+                           aggregateFunctions, aggregateInfos)},
       aggInfo{std::move(hashAggInfo)}, limitNumber{common::INVALID_LIMIT},
       globalPartitions{getNumPartitionsForParallelism(context)} {
     std::vector<LogicalType> distinctAggregateKeyTypes;
     for (auto& aggInfo : aggregateInfos) {
-        distinctAggregateKeyTypes.push_back(aggInfo.distinctAggKeyType.copy());
+        distinctAggregateKeyTypes.push_back(aggInfo.inputType.copy());
     }
 
     // When copying directly into factorizedTables the table's schema's internal mayContainNulls
@@ -87,8 +144,7 @@ HashAggregateSharedState::HashAggregateSharedState(main::ClientContext* context,
             }
             // Distinct key column
             distinctTableSchema.appendColumn(ColumnSchema(false /*isUnFlat*/, 0 /*groupID*/,
-                LogicalTypeUtils::getRowLayoutSize(
-                    aggregateInfos[functionIdx].distinctAggKeyType)));
+                LogicalTypeUtils::getRowLayoutSize(aggregateInfos[functionIdx].inputType)));
             distinctTableSchema.setMayContainsNullsToTrue(distinctTableSchema.getNumColumns() - 1);
             // Hash column
             distinctTableSchema.appendColumn(
@@ -125,8 +181,8 @@ void HashAggregateSharedState::resetForReuse() {
     std::unique_lock lck{mtx};
     currentOffset.store(0);
     readyForFinalization = false;
-    std::unique_ptr<common::InMemOverflowBuffer> buf;
-    while (overflow.pop(buf)) {}
+    spiller.reset();
+    clearOverflow();
     for (auto& partition : globalPartitions) {
         partition.finalized = false;
         // Drops tuples left by an execution that stopped before finalizing.
@@ -172,7 +228,119 @@ uint64_t HashAggregateSharedState::getNumTuples() const {
     return numTuples;
 }
 
-void HashAggregateSharedState::finalizePartitions() {
+AggregateSpiller::MergedTuples HashAggregateSharedState::mergeQueues(uint64_t partitionIdx) {
+    auto& partition = globalPartitions[partitionIdx];
+    std::lock_guard lock{partition.mtx};
+    if (!partition.hashTable) {
+        partition.hashTable = createEmptyHashTable();
+    }
+    AggregateSpiller::MergedTuples merged;
+    for (auto i = 0u; i < partition.distinctTableQueues.size(); i++) {
+        if (partition.distinctTableQueues[i]) {
+            partition.distinctTableQueues[i]->mergeFullBlocksInto(
+                *partition.hashTable->getDistinctHashTable(i), merged);
+        }
+    }
+    partition.queue->mergeFullBlocksInto(*partition.hashTable, merged);
+    return merged;
+}
+
+void HashAggregateSharedState::appendTable(FactorizedTable& table, ft_col_offset_t hashOffset) {
+    mergeQueuesIfNecessary();
+    if (!spiller.append(getGroupsTableIdx(), table)) {
+        AggregatePartitioningData::appendTable(table, hashOffset);
+    }
+}
+
+void HashAggregateSharedState::finishFinalize() {
+    if (!isSpilled()) {
+        return;
+    }
+    spiller.getTuples(getGroupsTableIdx()).finishAppending();
+    spiller.createTasks(getGroupsTableIdx(), getGroupsTableIdx() + 1, 0 /*extraMemoryPerTuple*/);
+}
+
+std::unique_ptr<AggregateHashTable> HashAggregateSharedState::createEmptyHashTable() const {
+    return std::make_unique<AggregateHashTable>(globalPartitions[0].hashTable->createEmptyCopy());
+}
+
+void HashAggregateSharedState::loadSpilledPartition(const AggregateSpiller::Task& task,
+    AggregateHashTable& hashTable) {
+    auto* overflowBuffer = hashTable.getFactorizedTable()->getInMemOverflowBuffer();
+    spiller.getTuples(task.tableIdx)
+        .read(
+            task.partitionIdx,
+            [&](uint64_t numBytes) { return overflowBuffer->allocateSpace(numBytes); },
+            [&](FactorizedTable&& batch) {
+                hashTable.merge(std::move(batch), true /*mergeDistinctStates*/);
+            });
+}
+
+bool HashAggregateSharedState::loadNextPartition(LoadedPartition& partition) {
+    if (partition.hashTable) {
+        partition.hashTable.reset();
+        spiller.finishTask(partition.task);
+    }
+    const auto task = spiller.startNextTask();
+    if (!task) {
+        return false;
+    }
+    partition.task = *task;
+    partition.hashTable = createEmptyHashTable();
+    loadSpilledPartition(*task, *partition.hashTable);
+    partition.hashTable->finalizeAggregateStates();
+    return true;
+}
+
+void HashAggregateSharedState::spillPartition(uint64_t partitionIdx) {
+    auto& partition = globalPartitions[partitionIdx];
+    const auto* hashTable = partition.hashTable.get();
+    for (auto i = 0u; i < partition.distinctTableQueues.size(); i++) {
+        if (partition.distinctTableQueues[i]) {
+            partition.distinctTableQueues[i]->spillInto(spiller.getTuples(i),
+                hashTable ? hashTable->getDistinctHashTable(i) : nullptr);
+        }
+    }
+    partition.queue->spillInto(spiller.getTuples(getGroupsTableIdx()), hashTable);
+    // The table of the first partition is the template for others.
+    partition.hashTable = partitionIdx == 0 ? createEmptyHashTable() : nullptr;
+    partition.finalized = true;
+}
+
+void HashAggregateSharedState::finalizeSpilledPartitions(const main::ClientContext& context) {
+    const auto spillQueues = [&](uint64_t partitionIdx) { spillPartition(partitionIdx); };
+    const auto createTasks = [&] {
+        clearOverflow();
+        // A distinct value brings a group along.
+        spiller.createTasks(0, getGroupsTableIdx(),
+            aggInfo.tableSchema.getNumBytesPerTuple() + AggregateSpiller::MAX_SLOT_BYTES_PER_TUPLE);
+    };
+    if (!spiller.spillQueues(globalPartitions.size(), spillQueues, createTasks)) {
+        return;
+    }
+    // Turns the distinct values into groups with only the state of their function. Values are split
+    // by their own hash and not by that of their group, so that a large group is not in one
+    // partition.
+    while (const auto task = spiller.startNextTask()) {
+        if (context.interrupted()) {
+            throw InterruptException{};
+        }
+        {
+            const auto groups = createEmptyHashTable();
+            loadSpilledPartition(*task, *groups->getDistinctHashTable(task->tableIdx));
+            groups->mergeDistinctAggregateInfo();
+            const auto* table = groups->getFactorizedTable();
+            spiller.append(getGroupsTableIdx(), *table);
+        }
+        spiller.finishTask(*task);
+    }
+}
+
+void HashAggregateSharedState::finalizePartitions(const main::ClientContext& context) {
+    if (isSpilled()) {
+        finalizeSpilledPartitions(context);
+        return;
+    }
     BaseAggregateSharedState::finalizePartitions(globalPartitions, [&](auto& partition) {
         if (!partition.hashTable) {
             // Only the first partition always has a hash table. The others get one only if they
@@ -184,8 +352,7 @@ void HashAggregateSharedState::finalizePartitions() {
             if (!receivedTuples) {
                 return;
             }
-            partition.hashTable = std::make_unique<AggregateHashTable>(
-                globalPartitions[0].hashTable->createEmptyCopy());
+            partition.hashTable = createEmptyHashTable();
         }
         // TODO(bmwinger): ideally these can be merged into a single function.
         // The distinct tables need to be merged first so that they exist when the other table
@@ -300,10 +467,15 @@ void HashAggregate::initLocalStateInternal(ResultSet* resultSet, ExecutionContex
     BaseAggregate::initLocalStateInternal(resultSet, context);
     std::vector<LogicalType> distinctAggKeyTypes;
     for (auto& info : aggInfos) {
-        distinctAggKeyTypes.push_back(info.distinctAggKeyType.copy());
+        distinctAggKeyTypes.push_back(info.inputType.copy());
     }
     localState.init(common::dynamic_cast_checked<HashAggregateSharedState*>(sharedState.get()),
         *resultSet, context->clientContext, aggregateFunctions, std::move(distinctAggKeyTypes));
+}
+
+void HashAggregateFinalize::executeInternal(ExecutionContext* context) {
+    DASSERT(sharedState->isReadyForFinalization());
+    sharedState->finalizePartitions(*context->clientContext);
 }
 
 void HashAggregate::executeInternal(ExecutionContext* context) {

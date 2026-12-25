@@ -67,7 +67,7 @@ hash_t getHash(const FactorizedTable& table, ft_tuple_idx_t tupleIdx) {
     return hash;
 }
 
-void AggregateHashTable::merge(FactorizedTable&& table) {
+void AggregateHashTable::merge(FactorizedTable&& table, bool mergeDistinctStates) {
     DASSERT(*table.getTableSchema() == *getTableSchema());
     resizeHashTableIfNecessary(table.getNumTuples());
 
@@ -86,7 +86,7 @@ void AggregateHashTable::merge(FactorizedTable&& table) {
             // The distinct data gets merged separately, and only after the main data so that
             // we can guarantee that there is a group available in teh hash table for any given
             // distinct tuple.
-            if (!aggregateFunction.isDistinct) {
+            if (!aggregateFunction.isDistinct || mergeDistinctStates) {
                 for (auto i = 0u; i < numTuplesToScan; i++) {
                     aggregateFunction.combineState(hashSlotsToUpdateAggState[i]->getEntry() +
                                                        aggregateStateOffset,
@@ -133,35 +133,22 @@ void AggregateHashTable::mergeDistinctAggregateInfo() {
                 state->getSelVectorUnsafe().setSelSize(numTuplesToScan);
                 distinctHashTable->factorizedTable->scan(vectorPtrs,
                     distinctHashEntriesProcessed[distinctIdx], numTuplesToScan, colIdxToScan);
-                // Compute hashes for the scanned keys but not the distinct key (i.e. the groups in
-                // the main hash table)
-                computeVectorHashes(std::span(const_cast<const ValueVector**>(vectorPtrs.data()),
-                    vectorPtrs.size() - 1));
+                // Find the groups of the values. Only spilled values can come without their group,
+                // which is added then with empty payloads.
+                resizeHashTableIfNecessary(numTuplesToScan);
+                const std::vector<ValueVector*> groupKeys(vectorPtrs.begin(), vectorPtrs.end() - 1);
+                computeVectorHashes(groupKeys);
+                findHashSlots(groupKeys, std::vector<ValueVector*>{} /*dependentKeyVectors*/,
+                    state.get());
+                const auto aggStateColOffset =
+                    getTableSchema()->getColOffset(aggStateColIdxInFT + distinctIdx);
                 for (size_t i = 0; i < numTuplesToScan; i++) {
-                    // Find slot in current hash table corresponding to the entry in the distinct
-                    // hash table
-                    // updatePosState may not check nulls, and we avoid inserting any nulls into
-                    // distinct hash tables
+                    // updatePosState may not check nulls
                     if (vectors.back()->isNull(i)) {
                         continue;
                     }
-                    auto hash = hashVector->getValue<hash_t>(i);
-                    // matchFTEntries expects that the index is the same as the index in the vector
-                    // Doesn't need to be done each time, but maybe this can be vectorized so that
-                    // we can find the correct slots for all of them simultaneously?
-                    mayMatchIdxes[0] = i;
-                    auto entry = findEntry(hash, [&](auto entry) {
-                        HashSlot slot{hash, entry};
-                        hashSlotsToUpdateAggState[i] = &slot;
-                        return matchFTEntries(
-                                   std::span(const_cast<const ValueVector**>(vectorPtrs.data()),
-                                       vectorPtrs.size() - 1),
-                                   1, 0) == 0;
-                    });
-                    DASSERT(entry != nullptr);
-                    auto aggStateColOffset =
-                        getTableSchema()->getColOffset(aggStateColIdxInFT + distinctIdx);
-                    aggregateFunctions[distinctIdx].updatePosState(entry + aggStateColOffset,
+                    aggregateFunctions[distinctIdx].updatePosState(
+                        hashSlotsToUpdateAggState[i]->getEntry() + aggStateColOffset,
                         vectors.back().get() /*aggregateVector*/,
                         1 /* Distinct aggregate should ignore multiplicity since they are known to
                              be non-distinct. */
@@ -237,8 +224,9 @@ uint8_t* AggregateHashTable::findEntryInDistinctHT(
 }
 
 void AggregateHashTable::resize(uint64_t newSize) {
+    // The table stays usable if there is no memory for the new blocks.
+    addDataBlocksIfNecessary(newSize);
     setMaxNumHashSlots(newSize);
-    addDataBlocksIfNecessary(maxNumHashSlots);
     for (auto& block : hashSlotsBlocks) {
         block->resetToZero();
     }
@@ -809,11 +797,10 @@ bool outOfSpace(const AggregateHashTable& hashTable, uint64_t newNumTuples) {
 
 void PartitioningAggregateHashTable::mergeIfFull(uint64_t tuplesToAdd, bool mergeAll) {
     if (mergeAll || outOfSpace(*this, tuplesToAdd)) {
-        partitioningData->appendTuples(*factorizedTable,
+        // This also takes the overflow data, so that it isn't obliterated when we clear the
+        // factorized table
+        partitioningData->appendTable(*factorizedTable,
             tableSchema.getColOffset(tableSchema.getNumColumns() - 1));
-        // Move overflow data into the shared state so that it isn't obliterated when we clear
-        // the factorized table
-        partitioningData->appendOverflow(std::move(*factorizedTable->getInMemOverflowBuffer()));
         clear();
     }
     bool anyToMerge = mergeAll;
@@ -853,6 +840,13 @@ void PartitioningAggregateHashTable::mergeIfFull(uint64_t tuplesToAdd, bool merg
         auto& distinctHashTable = distinctHashTables[distinctIdx];
         if (distinctHashTable && (mergeAll || outOfSpace(*distinctHashTable, tuplesToAdd))) {
             auto* distinctFactorizedTable = distinctHashTables[distinctIdx]->getFactorizedTable();
+            if (partitioningData->spillDistinctTable(distinctIdx, *distinctFactorizedTable)) {
+                distinctHashTable->clear();
+                continue;
+            }
+            // Other threads can read appended tuples at once, also after this one has failed.
+            partitioningData->appendOverflow(
+                std::move(*distinctFactorizedTable->getInMemOverflowBuffer()));
             auto distinctTableSchema = distinctFactorizedTable->getTableSchema();
             uint64_t startTupleIdx = 0;
             auto numTuplesToScan =
@@ -875,8 +869,6 @@ void PartitioningAggregateHashTable::mergeIfFull(uint64_t tuplesToAdd, bool merg
                     DEFAULT_VECTOR_CAPACITY);
             }
 
-            partitioningData->appendOverflow(
-                std::move(*distinctFactorizedTable->getInMemOverflowBuffer()));
             distinctHashTable->clear();
         }
     }
