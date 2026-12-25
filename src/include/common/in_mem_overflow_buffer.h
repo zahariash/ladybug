@@ -50,6 +50,8 @@ public:
         other.blocks.clear();
     }
 
+    uint64_t getMemoryUsage() const;
+
     // Releases all memory accumulated for string overflows so far and re-initializes its state to
     // an empty buffer. If there is a large string that used point to any of these overflow buffers
     // they will error.

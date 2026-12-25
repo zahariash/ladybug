@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -116,6 +117,9 @@ public:
 
     BufferManager* getBufferManager() const { return bm; }
 
+    // Memory of the buffers in use. Cached database pages are not included.
+    uint64_t getMemoryInUse() const;
+
     static MemoryManager* Get(const main::ClientContext& context);
 
     uint64_t getMaxReusableBuffers() const;
@@ -141,6 +145,7 @@ private:
     std::mutex allocatorLock;
     // Guarded by allocatorLock.
     std::vector<uint8_t*> reusableBuffers;
+    std::atomic<uint64_t> numPinnedPages = 0;
 };
 
 } // namespace storage
