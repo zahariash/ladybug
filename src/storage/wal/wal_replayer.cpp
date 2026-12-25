@@ -1157,6 +1157,18 @@ public:
         return false;
     }
 
+    // Whether zeros run from the record frame at `offset`, over its whole length field, to the end
+    // of the block. No record is empty, so nothing synced starts here: the last
+    // synced commit ended here, and a power loss kept only the older version of the block.
+    bool isBlockTailHole(uint64_t offset) {
+        const auto size = ZERO_BLOCK_SIZE - offset % ZERO_BLOCK_SIZE;
+        if (size < sizeof(uint64_t) || offset > fileSize || size > fileSize - offset) {
+            return false;
+        }
+        const auto* tail = windowAt(offset, size);
+        return std::all_of(tail, tail + size, [](uint8_t byte) { return byte == 0; });
+    }
+
 private:
     static constexpr uint64_t WINDOW_SIZE = 1 << 20;
     static_assert(WINDOW_SIZE % sizeof(uint64_t) == 0,
@@ -1298,7 +1310,8 @@ WALFailure classifyWALFailure(FileInfo& fileInfo, main::ClientContext& clientCon
         tail.checksumMatches(failure.frameStart, frameSize - tail.getChecksumSize())) {
         failure.kind = WALFailureKind::UNREPLAYABLE_RECORD;
     } else if (after.checkpointRecord ||
-               (after.intactRecord && !tail.overlapsZeroBlock(failure.frameStart, frameSize))) {
+               (after.intactRecord && !tail.overlapsZeroBlock(failure.frameStart, frameSize) &&
+                   !tail.isBlockTailHole(failure.frameStart))) {
         failure.kind = WALFailureKind::DAMAGED_RECORD;
     }
     return failure;
