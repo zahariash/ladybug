@@ -11,6 +11,7 @@
 #include "main/db_config.h"
 #include "storage/buffer_manager/buffer_manager.h"
 #include "storage/buffer_manager/memory_manager.h"
+#include <bit>
 
 using namespace lbug::common;
 using namespace lbug::storage;
@@ -18,13 +19,20 @@ using namespace lbug::storage;
 namespace lbug {
 namespace processor {
 
+// The merge needs memory for a block of every run.
+static uint64_t getBlockSize(const MemoryManager& memoryManager) {
+    const auto size = std::bit_floor(memoryManager.getBufferManager()->getMemoryLimit() / 4096);
+    return std::clamp<uint64_t>(size, 4 * 1024, TEMP_PAGE_SIZE);
+}
+
 SortSpiller::SortSpiller(main::ClientContext* context, const OrderByDataInfo& info)
     : memoryManager{MemoryManager::Get(*context)}, vfs{VirtualFileSystem::GetUnsafe(*context)},
       dbConfig{context->getDBConfig()}, databasePath{context->getDatabasePath()},
       maxNumThreads{context->getMaxNumThreadForExec()},
       isSpillable{!context->isInMemory() &&
                   std::ranges::all_of(info.payloadTypes, RowOverflow::isSupported)},
-      format{info.payloadTableSchema.copy(), {}, {}, 0}, canSpill{isSpillable} {
+      format{info.payloadTableSchema.copy(), {}, {}, 0, getBlockSize(*memoryManager)},
+      canSpill{isSpillable} {
     if (isSpillable) {
         SpilledTuples::addOverflowColumns(format.schema, info.payloadTypes, format.overflowColumns);
     }
@@ -155,7 +163,7 @@ std::unique_ptr<SortedRunsScanner> SortSpiller::createScanner() const {
     // The rest is left to the operators above.
     const auto bufferSize = freeMemory / 4 / std::max<uint64_t>(runs.size(), 1);
     return std::make_unique<SortedRunsScanner>(*file, format, runs,
-        std::clamp<uint64_t>(bufferSize, 4 * 1024, 1024 * 1024));
+        std::clamp<uint64_t>(bufferSize, format.blockSize, 1024 * 1024));
 }
 
 uint64_t SortSpiller::getNumTuples() const {

@@ -30,6 +30,7 @@ struct SortedRunFormat {
     std::vector<SpilledTuples::OverflowColumn> overflowColumns;
     std::vector<StrKeyColInfo> strKeyColsInfo;
     uint32_t numKeyBytes = 0;
+    uint64_t blockSize = 0;
 
     // Merges blocks of encoded keys, each of them sorted, that belong to rows of the table.
     SortedRun write(SpillFile& file, const FactorizedTable& table,

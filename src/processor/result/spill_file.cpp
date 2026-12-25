@@ -5,10 +5,12 @@
 #include <random>
 
 #include "common/exception/exception.h"
+#include "common/exception/runtime.h"
 #include "common/file_system/virtual_file_system.h"
 #include "storage/buffer_manager/buffer_manager.h"
 #include "storage/buffer_manager/memory_manager.h"
 #include "storage/storage_utils.h"
+#include "zstd.h"
 #include <format>
 
 using namespace lbug::common;
@@ -75,26 +77,40 @@ SpilledStream::SpilledStream() = default;
 SpilledStream::SpilledStream(SpilledStream&& other) noexcept = default;
 SpilledStream::~SpilledStream() = default;
 
-void SpilledStream::append(SpillFile& file, uint64_t bufferSize, const uint8_t* data,
+void SpilledStream::append(SpillFile& file, uint64_t blockSize, const uint8_t* data,
     uint64_t numBytesToAppend) {
     numBytes += numBytesToAppend;
     while (numBytesToAppend > 0) {
         if (!buffer) {
-            buffer = file.getMemoryManager().allocateBuffer(false, bufferSize);
+            buffer = file.getMemoryManager().allocateBuffer(false, blockSize);
         }
-        const auto numBytesToCopy = std::min(numBytesToAppend, bufferSize - numBytesInBuffer);
+        const auto numBytesToCopy = std::min(numBytesToAppend, blockSize - numBytesInBuffer);
         memcpy(buffer->getData() + numBytesInBuffer, data, numBytesToCopy);
         numBytesInBuffer += numBytesToCopy;
         data += numBytesToCopy;
         numBytesToAppend -= numBytesToCopy;
-        if (numBytesInBuffer == bufferSize) {
+        if (numBytesInBuffer == blockSize) {
             writeBuffer(file);
         }
     }
 }
 
+static constexpr int COMPRESSION_LEVEL = 1;
+
 void SpilledStream::writeBuffer(SpillFile& file) {
-    runs.push_back({file.write(buffer->getData(), numBytesInBuffer), numBytesInBuffer});
+    // A block that hardly gets smaller is not worth decompressing.
+    const auto maxCompressedSize = numBytesInBuffer - numBytesInBuffer / 8;
+    const auto compressed = file.getMemoryManager().allocateBuffer(false, maxCompressedSize);
+    const auto compressedSize = ZSTD_compress(compressed->getData(), maxCompressedSize,
+        buffer->getData(), numBytesInBuffer, COMPRESSION_LEVEL);
+    if (ZSTD_isError(compressedSize)) {
+        blocks.push_back(
+            {file.write(buffer->getData(), numBytesInBuffer), numBytesInBuffer, numBytesInBuffer});
+    } else {
+        blocks.push_back(
+            {file.write(compressed->getData(), compressedSize), numBytesInBuffer, compressedSize});
+    }
+    maxBlockSize = std::max(maxBlockSize, numBytesInBuffer);
     numBytesInBuffer = 0;
 }
 
@@ -105,24 +121,35 @@ void SpilledStream::flush(SpillFile& file) {
     buffer.reset();
 }
 
-void SpilledStream::moveRunsToFront(uint64_t firstRun) {
-    std::rotate(runs.begin(), runs.begin() + static_cast<int64_t>(firstRun), runs.end());
+void SpilledStream::moveBlocksToFront(uint64_t firstBlock) {
+    std::rotate(blocks.begin(), blocks.begin() + static_cast<int64_t>(firstBlock), blocks.end());
 }
 
 uint64_t SpilledStream::Reader::read(uint8_t* output, uint64_t maxNumBytes) {
     uint64_t numBytesRead = 0;
-    while (numBytesRead < maxNumBytes && nextRun < stream.runs.size()) {
-        const auto& run = stream.runs[nextRun];
-        const auto numBytesToRead = std::min(maxNumBytes - numBytesRead, run.numBytes - posInRun);
-        file.read(output + numBytesRead, numBytesToRead, run.fileOffset + posInRun);
-        numBytesRead += numBytesToRead;
-        posInRun += numBytesToRead;
-        if (posInRun == run.numBytes) {
-            nextRun++;
-            posInRun = 0;
+    for (; nextBlock < stream.blocks.size(); nextBlock++) {
+        const auto& block = stream.blocks[nextBlock];
+        if (block.numBytes > maxNumBytes - numBytesRead) {
+            break;
         }
+        readBlock(block, output + numBytesRead);
+        numBytesRead += block.numBytes;
     }
     return numBytesRead;
+}
+
+void SpilledStream::Reader::readBlock(const Block& block, uint8_t* output) const {
+    if (block.numBytesInFile == block.numBytes) {
+        file.read(output, block.numBytes, block.fileOffset);
+        return;
+    }
+    const auto compressed = file.getMemoryManager().allocateBuffer(false, block.numBytesInFile);
+    file.read(compressed->getData(), block.numBytesInFile, block.fileOffset);
+    const auto numBytes =
+        ZSTD_decompress(output, block.numBytes, compressed->getData(), block.numBytesInFile);
+    if (ZSTD_isError(numBytes) || numBytes != block.numBytes) {
+        throw RuntimeException("Cannot decompress a temporary file.");
+    }
 }
 
 } // namespace processor

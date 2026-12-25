@@ -44,48 +44,53 @@ private:
     std::atomic<uint64_t> fileSize = 0;
 };
 
-// Bytes that are appended to a spill file through a buffer and read back in the same order.
+// Bytes that are appended to a spill file in compressed blocks and read back in the same order.
 class SpilledStream {
+    struct Block {
+        uint64_t fileOffset;
+        uint64_t numBytes;
+        // The same as numBytes if the block is not compressed.
+        uint64_t numBytesInFile;
+    };
+
 public:
     SpilledStream();
     SpilledStream(SpilledStream&& other) noexcept;
     ~SpilledStream();
 
-    void append(SpillFile& file, uint64_t bufferSize, const uint8_t* data, uint64_t numBytes);
-    // Writes and frees the buffer.
+    void append(SpillFile& file, uint64_t blockSize, const uint8_t* data, uint64_t numBytes);
+    // Writes and frees the block that is not full yet.
     void flush(SpillFile& file);
 
     uint64_t getNumBytes() const { return numBytes; }
-    uint64_t getNumRuns() const { return runs.size(); }
-    // Moves the runs from the given one on to the front.
-    void moveRunsToFront(uint64_t firstRun);
+    uint64_t getMaxBlockSize() const { return maxBlockSize; }
+    uint64_t getNumBlocks() const { return blocks.size(); }
+    // Moves the blocks from the given one on to the front.
+    void moveBlocksToFront(uint64_t firstBlock);
 
     class Reader {
     public:
         Reader(const SpillFile& file, const SpilledStream& stream) : file{file}, stream{stream} {}
 
-        // Returns the number of bytes read, which is less than asked for only at the end.
+        // Reads as many blocks as fit, and returns their size. The largest one has to fit.
         uint64_t read(uint8_t* output, uint64_t maxNumBytes);
 
     private:
+        void readBlock(const Block& block, uint8_t* output) const;
+
         const SpillFile& file;
         const SpilledStream& stream;
-        uint64_t nextRun = 0;
-        uint64_t posInRun = 0;
+        uint64_t nextBlock = 0;
     };
 
 private:
-    struct Run {
-        uint64_t fileOffset;
-        uint64_t numBytes;
-    };
-
     void writeBuffer(SpillFile& file);
 
     std::unique_ptr<storage::MemoryBuffer> buffer;
     uint64_t numBytesInBuffer = 0;
-    std::vector<Run> runs;
+    std::vector<Block> blocks;
     uint64_t numBytes = 0;
+    uint64_t maxBlockSize = 0;
 };
 
 } // namespace processor

@@ -36,10 +36,12 @@ namespace {
 struct StreamWriter final : RowOverflowWriter {
     SpillFile& file;
     SpilledStream& stream;
+    const uint64_t blockSize;
 
-    StreamWriter(SpillFile& file, SpilledStream& stream) : file{file}, stream{stream} {}
+    StreamWriter(SpillFile& file, SpilledStream& stream, uint64_t blockSize)
+        : file{file}, stream{stream}, blockSize{blockSize} {}
     void write(const uint8_t* data, uint64_t numBytes) override {
-        stream.append(file, TEMP_PAGE_SIZE, data, numBytes);
+        stream.append(file, blockSize, data, numBytes);
     }
 };
 
@@ -83,7 +85,7 @@ SortedRun SortedRunFormat::write(SpillFile& file, const FactorizedTable& table,
                                   isKeyLess(*this, keys[left].data(), keys[right].data(), getRow));
                    }};
     SortedRun run;
-    StreamWriter writer{file, run.stream};
+    StreamWriter writer{file, run.stream, blockSize};
     for (auto next = tree.getSmallest(); !keys[next].empty(); next = tree.getSmallest()) {
         const auto* key = keys[next].data();
         const auto* row = getRow(key);
@@ -117,7 +119,8 @@ public:
     Cursor(const SpillFile& file, const SortedRunFormat& format, const SortedRun& run,
         uint64_t bufferSize)
         : memoryManager{file.getMemoryManager()}, format{format}, stream{file, run.stream},
-          numTuplesLeft{run.numTuples}, buffer{memoryManager.allocateBuffer(false, bufferSize)} {
+          maxBlockSize{run.stream.getMaxBlockSize()}, numTuplesLeft{run.numTuples},
+          buffer{memoryManager.allocateBuffer(false, bufferSize)} {
         if (!next()) {
             refill();
         }
@@ -156,6 +159,7 @@ public:
         do {
             const auto numBytesLeft = end - pos;
             const auto* bytesLeft = buffer->getData() + pos;
+            neededSize = std::max(neededSize, numBytesLeft + maxBlockSize);
             if (neededSize > buffer->getBuffer().size()) {
                 auto largerBuffer = memoryManager.allocateBuffer(false, neededSize);
                 memcpy(largerBuffer->getData(), bytesLeft, numBytesLeft);
@@ -173,6 +177,7 @@ private:
     MemoryManager& memoryManager;
     const SortedRunFormat& format;
     SpilledStream::Reader stream;
+    const uint64_t maxBlockSize;
     uint64_t numTuplesLeft;
     std::unique_ptr<MemoryBuffer> buffer;
     uint64_t pos = 0;

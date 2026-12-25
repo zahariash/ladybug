@@ -124,7 +124,7 @@ private:
     struct Partition {
         std::mutex mtx;
         SpilledStream stream;
-        uint64_t numRunsBeforeEarlierTuples = 0;
+        uint64_t numBlocksBeforeEarlierTuples = 0;
         uint64_t numTuples = 0;
     };
 

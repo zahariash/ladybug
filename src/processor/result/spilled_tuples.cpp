@@ -201,14 +201,14 @@ void SpilledTuples::finishAppending() {
 void SpilledTuples::beginEarlierTuples() {
     finishAppending();
     for (auto& partition : partitions) {
-        partition.numRunsBeforeEarlierTuples = partition.stream.getNumRuns();
+        partition.numBlocksBeforeEarlierTuples = partition.stream.getNumBlocks();
     }
 }
 
 void SpilledTuples::endEarlierTuples() {
     finishAppending();
     for (auto& partition : partitions) {
-        partition.stream.moveRunsToFront(partition.numRunsBeforeEarlierTuples);
+        partition.stream.moveBlocksToFront(partition.numBlocksBeforeEarlierTuples);
     }
 }
 
