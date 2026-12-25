@@ -1,6 +1,7 @@
 add_library(lbug_processor_operator_aggregate
         OBJECT
         aggregate_hash_table.cpp
+        aggregate_spiller.cpp
         base_aggregate.cpp
         base_aggregate_scan.cpp
         hash_aggregate.cpp

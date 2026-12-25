@@ -15,6 +15,7 @@
 #include "common/types/types.h"
 #include "common/vector/value_vector.h"
 #include "processor/operator/aggregate/aggregate_input.h"
+#include "processor/operator/aggregate/aggregate_spiller.h"
 #include "processor/operator/aggregate/base_aggregate.h"
 #include "processor/operator/physical_operator.h"
 #include "processor/result/factorized_table.h"
@@ -47,6 +48,8 @@ public:
         std::span<AggregateInfo> aggregateInfos, std::vector<common::LogicalType> keyTypes,
         std::vector<common::LogicalType> payloadTypes);
 
+    void appendTable(FactorizedTable& table, ft_col_offset_t hashOffset) override;
+
     void appendTuples(const FactorizedTable& factorizedTable, ft_col_offset_t hashOffset) override {
         auto numBytesPerTuple = factorizedTable.getTableSchema()->getNumBytesPerTuple();
         for (ft_tuple_idx_t tupleIdx = 0; tupleIdx < factorizedTable.getNumTuples(); tupleIdx++) {
@@ -78,7 +81,31 @@ public:
         overflow.push(std::make_unique<common::InMemOverflowBuffer>(std::move(overflowBuffer)));
     }
 
-    void finalizePartitions();
+    bool spillDistinctTable(size_t distinctFuncIndex, const FactorizedTable& table) override {
+        mergeQueuesIfNecessary();
+        return spiller.append(distinctFuncIndex, table);
+    }
+
+    // Has to be called once all tuples are appended and before finalizePartitions.
+    void prepareFinalize() { spiller.prepareFinalize(); }
+
+    void finalizePartitions(const main::ClientContext& context);
+
+    void finishFinalize();
+
+    // The groups are on disk: they are read with loadNextPartition instead of
+    // getNextRangeToRead and scan.
+    bool isSpilled() const { return spiller.isSpilled(); }
+    void closeSpilledTables() { spiller.close(); }
+
+    struct LoadedPartition {
+        std::unique_ptr<AggregateHashTable> hashTable;
+        AggregateSpiller::Task task{};
+    };
+    // Replaces the partition by the next one. Returns false if the thread should stop.
+    bool loadNextPartition(LoadedPartition& partition);
+
+    double getSpilledProgress() const { return spiller.getProgress(); }
 
     std::pair<uint64_t, uint64_t> getNextRangeToRead() override;
 
@@ -112,7 +139,7 @@ protected:
         common::offset_t offset) const;
 
     struct Partition {
-        // Always set for the first partition; for the others only once finalizing merges tuples.
+        // Always set for the first partition; for the others only once tuples are merged.
         std::unique_ptr<AggregateHashTable> hashTable;
         std::mutex mtx;
         std::unique_ptr<HashTableQueue> queue;
@@ -121,6 +148,22 @@ protected:
         std::vector<std::unique_ptr<HashTableQueue>> distinctTableQueues;
         std::atomic<bool> finalized = false;
     };
+
+    // The spilled distinct values of a function have the index of the function.
+    common::idx_t getGroupsTableIdx() const { return aggregateFunctions.size(); }
+    std::unique_ptr<AggregateHashTable> createEmptyHashTable() const;
+    void loadSpilledPartition(const AggregateSpiller::Task& task, AggregateHashTable& hashTable);
+    AggregateSpiller::MergedTuples mergeQueues(uint64_t partitionIdx);
+    void mergeQueuesIfNecessary() {
+        spiller.mergeQueuesIfNecessary(globalPartitions.size(),
+            [this](uint64_t partitionIdx) { return mergeQueues(partitionIdx); });
+    }
+    void spillPartition(uint64_t partitionIdx);
+    void finalizeSpilledPartitions(const main::ClientContext& context);
+
+private:
+    storage::MemoryManager* memoryManager;
+    AggregateSpiller spiller;
 
 public:
     HashAggregateInfo aggInfo;
@@ -183,6 +226,11 @@ public:
 
     void executeInternal(ExecutionContext* context) override;
 
+    void finalizeInternal(ExecutionContext* context) override {
+        BaseAggregate::finalizeInternal(context);
+        getSharedState()->prepareFinalize();
+    }
+
     std::unique_ptr<PhysicalOperator> copy() override {
         return make_unique<HashAggregate>(sharedState, copyVector(aggregateFunctions),
             copyVector(aggInfos), children[0]->copy(), id, printInfo->copy());
@@ -215,12 +263,10 @@ public:
 
     bool isSource() const override { return true; }
 
-    void executeInternal(ExecutionContext* /*context*/) override {
-        DASSERT(sharedState->isReadyForFinalization());
-        sharedState->finalizePartitions();
-    }
+    void executeInternal(ExecutionContext* context) override;
     void finalizeInternal(ExecutionContext* /*context*/) override {
         sharedState->assertFinalized();
+        sharedState->finishFinalize();
     }
 
     void prepareForReuse(storage::MemoryManager* memoryManager) override {
