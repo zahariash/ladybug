@@ -61,7 +61,7 @@ static std::vector<std::optional<AggregateSpiller::Table>> getTablesToSpill(
     for (auto i = 0u; i < columnTypes.size(); i++) {
         groups.schema.setMayContainsNullsToTrue(i);
     }
-    SpilledTuples::addOverflowColumns(columnTypes, groups.overflowColumns);
+    SpilledTuples::addOverflowColumns(groups.schema, columnTypes, groups.overflowColumns);
     for (auto i = 0u; i < functions.size(); i++) {
         const auto& stateOverflow = functions[i].stateOverflow;
         const auto inputType = std::make_shared<LogicalType>(aggregateInfos[i].inputType.copy());
@@ -89,7 +89,8 @@ static std::vector<std::optional<AggregateSpiller::Table>> getTablesToSpill(
             AggregateHashTableUtils::getTableSchemaForKeys(keyTypes, *inputType), {}};
         distinctValues.numStateBytesPerTuple =
             AggregateSpiller::getNumStateBytesPerValue(functions[i], *inputType);
-        SpilledTuples::addOverflowColumns(distinctTypes, distinctValues.overflowColumns);
+        SpilledTuples::addOverflowColumns(distinctValues.schema, distinctTypes,
+            distinctValues.overflowColumns);
         tables.push_back(std::move(distinctValues));
     }
     if (!std::ranges::all_of(columnTypes, RowOverflow::isSupported)) {

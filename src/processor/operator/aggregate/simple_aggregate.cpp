@@ -61,7 +61,7 @@ static std::vector<std::optional<AggregateSpiller::Table>> getTablesToSpill(
             {}};
         table.numStateBytesPerTuple =
             AggregateSpiller::getNumStateBytesPerValue(functions[i], aggInfos[i].inputType);
-        SpilledTuples::addOverflowColumns(columnTypes, table.overflowColumns);
+        SpilledTuples::addOverflowColumns(table.schema, columnTypes, table.overflowColumns);
         tables.push_back(std::move(table));
     }
     return tables;
