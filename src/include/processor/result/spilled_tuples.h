@@ -1,27 +1,22 @@
 #pragma once
 
 #include <array>
-#include <atomic>
 #include <functional>
 #include <memory>
 #include <mutex>
 #include <vector>
 
+#include "common/null_buffer.h"
 #include "common/types/types.h"
 #include "processor/result/factorized_table_schema.h"
+#include "processor/result/spill_file.h"
 #include <span>
 
 namespace lbug {
 namespace common {
-struct FileInfo;
 class RowOverflowReader;
 class RowOverflowWriter;
-class VirtualFileSystem;
 } // namespace common
-namespace storage {
-class MemoryBuffer;
-class MemoryManager;
-} // namespace storage
 namespace processor {
 class FactorizedTable;
 
@@ -47,6 +42,16 @@ public:
     static void addOverflowColumns(const FactorizedTableSchema& schema,
         const std::vector<common::LogicalType>& columnTypes,
         std::vector<OverflowColumn>& overflowColumns);
+    // Calls func(column, value) for the overflow columns of the tuple that are not null.
+    template<typename BYTE, typename FUNC>
+    static void forEachOverflowValue(const FactorizedTableSchema& schema,
+        const std::vector<OverflowColumn>& overflowColumns, BYTE* tuple, FUNC&& func) {
+        for (const auto& column : overflowColumns) {
+            if (!common::NullBuffer::isNull(tuple + schema.getNullMapOffset(), column.columnIdx)) {
+                func(column, tuple + schema.getColOffset(column.columnIdx));
+            }
+        }
+    }
 
     // Hash tables use the lowest bits for the slot and the highest for the fingerprint.
     static uint64_t getPartitionIdx(common::hash_t hash) { return (hash >> 40) % NUM_PARTITIONS; }
@@ -58,7 +63,6 @@ public:
     static std::unique_ptr<SpilledTuples> tryCreate(storage::MemoryManager& memoryManager,
         common::VirtualFileSystem& vfs, const std::string& databasePath,
         const FactorizedTableSchema& schema, std::vector<OverflowColumn> overflowColumns);
-    ~SpilledTuples();
 
     // Copies the first numTuples tuples. Can be called by several threads.
     void append(const FactorizedTable& table, uint64_t numTuples, ft_col_offset_t hashOffset);
@@ -92,9 +96,8 @@ public:
         bool readHasSameLists();
 
         const SpilledTuples& tuples;
-        const uint64_t partitionIdx;
         uint64_t numTuplesLeft;
-        uint64_t nextRun = 0;
+        SpilledStream::Reader stream;
         std::unique_ptr<storage::MemoryBuffer> buffer;
         uint64_t numBytesInBuffer = 0;
         uint64_t posInBuffer = 0;
@@ -106,48 +109,35 @@ public:
         const std::function<void(FactorizedTable&&)>& consumeBatch) const;
 
     // Frees the disk space. No partition can be read afterwards.
-    void close();
+    void close() { file->close(); }
 
     uint64_t getNumTuples(uint64_t partitionIdx) const {
         return partitions[partitionIdx].numTuples;
     }
-    uint64_t getNumBytes(uint64_t partitionIdx) const { return partitions[partitionIdx].numBytes; }
+    uint64_t getNumBytes(uint64_t partitionIdx) const {
+        return partitions[partitionIdx].stream.getNumBytes();
+    }
 
 private:
     static constexpr uint64_t MAX_BATCH_SIZE = 64 * 1024;
 
-    struct Run {
-        uint64_t fileOffset;
-        uint64_t numBytes;
-    };
     struct Partition {
         std::mutex mtx;
-        std::unique_ptr<storage::MemoryBuffer> buffer;
-        uint64_t numBytesInBuffer = 0;
-        std::vector<Run> runs;
+        SpilledStream stream;
         uint64_t numRunsBeforeEarlierTuples = 0;
         uint64_t numTuples = 0;
-        uint64_t numBytes = 0;
     };
 
-    SpilledTuples(storage::MemoryManager& memoryManager, common::VirtualFileSystem& vfs,
-        std::unique_ptr<common::FileInfo> file, const FactorizedTableSchema& schema,
+    SpilledTuples(std::unique_ptr<SpillFile> file, const FactorizedTableSchema& schema,
         std::vector<OverflowColumn> overflowColumns);
 
     void appendTuples(Partition& partition, std::span<const uint8_t* const> tuples);
     bool haveSameLists(const uint8_t* tuple, const uint8_t* otherTuple) const;
     bool isList(const OverflowColumn& column) const;
     void appendBytes(Partition& partition, const uint8_t* data, uint64_t numBytes);
-    void writeBuffer(Partition& partition);
-    // Calls func(column, value) for the overflow columns of the tuple that are not null.
-    template<typename BYTE, typename FUNC>
-    void forEachOverflowValue(BYTE* tuple, FUNC&& func) const;
 
-    storage::MemoryManager& memoryManager;
+    std::unique_ptr<SpillFile> file;
     uint64_t bufferSize;
-    common::VirtualFileSystem& vfs;
-    std::unique_ptr<common::FileInfo> file;
-    std::atomic<uint64_t> fileSize = 0;
     FactorizedTableSchema schema;
     std::vector<OverflowColumn> overflowColumns;
     // Offsets of the unflat columns in a row.

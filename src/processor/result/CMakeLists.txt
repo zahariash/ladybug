@@ -5,6 +5,7 @@ add_library(lbug_processor_result
         factorized_table_pool.cpp
         factorized_table_schema.cpp
         factorized_table_util.cpp
+        spill_file.cpp
         spilled_tuples.cpp
         flat_tuple.cpp
         pattern_creation_info_table.cpp

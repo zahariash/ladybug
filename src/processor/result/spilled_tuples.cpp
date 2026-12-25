@@ -1,18 +1,13 @@
 #include "processor/result/spilled_tuples.h"
 
 #include <algorithm>
-#include <random>
 
-#include "common/exception/exception.h"
-#include "common/file_system/virtual_file_system.h"
 #include "common/null_buffer.h"
 #include "common/vector/row_overflow.h"
 #include "processor/result/factorized_table.h"
 #include "storage/buffer_manager/buffer_manager.h"
 #include "storage/buffer_manager/memory_manager.h"
-#include "storage/storage_utils.h"
 #include <bit>
-#include <format>
 
 using namespace lbug::common;
 using namespace lbug::storage;
@@ -100,61 +95,21 @@ void SpilledTuples::addOverflowColumns(const FactorizedTableSchema& schema,
 std::unique_ptr<SpilledTuples> SpilledTuples::tryCreate(MemoryManager& memoryManager,
     VirtualFileSystem& vfs, const std::string& databasePath, const FactorizedTableSchema& schema,
     std::vector<OverflowColumn> overflowColumns) {
-    // Several processes can have the database open for reading.
-    const auto path =
-        std::format("{}.{}", StorageUtils::getTmpFilePath(databasePath), std::random_device{}());
-    std::unique_ptr<FileInfo> file;
-    try {
-        file = vfs.openFile(path, FileOpenFlags(FileFlags::READ_ONLY | FileFlags::WRITE |
-                                                FileFlags::CREATE_AND_TRUNCATE_IF_EXISTS));
-#ifndef _WIN32
-        // An unlinked file disappears with the process, also after a crash.
-        vfs.removeFileIfExists(path);
-#endif
-    } catch (const Exception&) {
+    auto file = SpillFile::tryCreate(memoryManager, vfs, databasePath);
+    if (!file) {
         return nullptr;
     }
     return std::unique_ptr<SpilledTuples>(
-        new SpilledTuples(memoryManager, vfs, std::move(file), schema, std::move(overflowColumns)));
+        new SpilledTuples(std::move(file), schema, std::move(overflowColumns)));
 }
 
-SpilledTuples::SpilledTuples(MemoryManager& memoryManager, VirtualFileSystem& vfs,
-    std::unique_ptr<FileInfo> file, const FactorizedTableSchema& schema,
+SpilledTuples::SpilledTuples(std::unique_ptr<SpillFile> file, const FactorizedTableSchema& schema,
     std::vector<OverflowColumn> overflowColumns)
-    : memoryManager{memoryManager}, bufferSize{getBufferSize(memoryManager)}, vfs{vfs},
-      file{std::move(file)}, schema{schema.copy()}, overflowColumns{std::move(overflowColumns)} {
+    : file{std::move(file)}, bufferSize{getBufferSize(this->file->getMemoryManager())},
+      schema{schema.copy()}, overflowColumns{std::move(overflowColumns)} {
     for (const auto& column : this->overflowColumns) {
         if (isList(column)) {
             listOffsets.push_back(schema.getColOffset(column.columnIdx));
-        }
-    }
-}
-
-SpilledTuples::~SpilledTuples() {
-    close();
-}
-
-void SpilledTuples::close() {
-    if (!file) {
-        return;
-    }
-#ifdef _WIN32
-    const auto path = file->path;
-    file.reset();
-    try {
-        vfs.removeFileIfExists(path);
-    } catch (const Exception&) {} // NOLINT(bugprone-empty-catch): Nothing else can be done.
-#else
-    file.reset();
-#endif
-    memoryManager.getBufferManager()->getSpillSpace().release(fileSize);
-}
-
-template<typename BYTE, typename FUNC>
-void SpilledTuples::forEachOverflowValue(BYTE* tuple, FUNC&& func) const {
-    for (const auto& column : overflowColumns) {
-        if (!NullBuffer::isNull(tuple + schema.getNullMapOffset(), column.columnIdx)) {
-            func(column, tuple + schema.getColOffset(column.columnIdx));
         }
     }
 }
@@ -218,11 +173,12 @@ void SpilledTuples::appendTuples(Partition& partition, std::span<const uint8_t* 
     auto hasSameLists = false;
     for (uint64_t i = 0; i < tuples.size(); i++) {
         appendBytes(partition, tuples[i], schema.getNumBytesPerTuple());
-        forEachOverflowValue(tuples[i], [&](const OverflowColumn& column, const uint8_t* value) {
-            if (!hasSameLists || !isList(column)) {
-                column.write(value, writer);
-            }
-        });
+        forEachOverflowValue(schema, overflowColumns, tuples[i],
+            [&](const OverflowColumn& column, const uint8_t* value) {
+                if (!hasSameLists || !isList(column)) {
+                    column.write(value, writer);
+                }
+            });
         if (!listOffsets.empty()) {
             hasSameLists = i + 1 < tuples.size() && haveSameLists(tuples[i], tuples[i + 1]);
             const auto byte = static_cast<uint8_t>(hasSameLists);
@@ -233,73 +189,42 @@ void SpilledTuples::appendTuples(Partition& partition, std::span<const uint8_t* 
 }
 
 void SpilledTuples::appendBytes(Partition& partition, const uint8_t* data, uint64_t numBytes) {
-    partition.numBytes += numBytes;
-    while (numBytes > 0) {
-        if (!partition.buffer) {
-            partition.buffer = memoryManager.allocateBuffer(false, bufferSize);
-        }
-        const auto numBytesToCopy = std::min(numBytes, bufferSize - partition.numBytesInBuffer);
-        memcpy(partition.buffer->getData() + partition.numBytesInBuffer, data, numBytesToCopy);
-        partition.numBytesInBuffer += numBytesToCopy;
-        data += numBytesToCopy;
-        numBytes -= numBytesToCopy;
-        if (partition.numBytesInBuffer == bufferSize) {
-            writeBuffer(partition);
-        }
-    }
-}
-
-void SpilledTuples::writeBuffer(Partition& partition) {
-    const auto numBytes = partition.numBytesInBuffer;
-    memoryManager.getBufferManager()->getSpillSpace().reserve(numBytes, file->path);
-    const auto fileOffset = fileSize.fetch_add(numBytes);
-    file->writeFile(partition.buffer->getData(), numBytes, fileOffset);
-    partition.runs.push_back({fileOffset, numBytes});
-    partition.numBytesInBuffer = 0;
+    partition.stream.append(*file, bufferSize, data, numBytes);
 }
 
 void SpilledTuples::finishAppending() {
     for (auto& partition : partitions) {
-        if (partition.numBytesInBuffer > 0) {
-            writeBuffer(partition);
-        }
-        partition.buffer.reset();
+        partition.stream.flush(*file);
     }
 }
 
 void SpilledTuples::beginEarlierTuples() {
     finishAppending();
     for (auto& partition : partitions) {
-        partition.numRunsBeforeEarlierTuples = partition.runs.size();
+        partition.numRunsBeforeEarlierTuples = partition.stream.getNumRuns();
     }
 }
 
 void SpilledTuples::endEarlierTuples() {
     finishAppending();
     for (auto& partition : partitions) {
-        const auto firstEarlierRun = static_cast<int64_t>(partition.numRunsBeforeEarlierTuples);
-        std::rotate(partition.runs.begin(), partition.runs.begin() + firstEarlierRun,
-            partition.runs.end());
+        partition.stream.moveRunsToFront(partition.numRunsBeforeEarlierTuples);
     }
 }
 
 SpilledTuples::Reader::Reader(const SpilledTuples& tuples, uint64_t partitionIdx)
-    : tuples{tuples}, partitionIdx{partitionIdx},
-      numTuplesLeft{tuples.partitions[partitionIdx].numTuples},
-      buffer{tuples.memoryManager.allocateBuffer(false, tuples.bufferSize)} {}
+    : tuples{tuples}, numTuplesLeft{tuples.partitions[partitionIdx].numTuples},
+      stream{*tuples.file, tuples.partitions[partitionIdx].stream},
+      buffer{tuples.file->getMemoryManager().allocateBuffer(false, tuples.bufferSize)} {}
 
 SpilledTuples::Reader::~Reader() = default;
 
-// The runs of a partition are one stream of bytes.
 void SpilledTuples::Reader::readBytes(uint8_t* output, uint64_t numBytes) {
-    const auto& runs = tuples.partitions[partitionIdx].runs;
     while (numBytes > 0) {
         if (posInBuffer == numBytesInBuffer) {
-            DASSERT(nextRun < runs.size());
-            const auto& run = runs[nextRun++];
-            tuples.file->readFromFile(buffer->getData(), run.numBytes, run.fileOffset);
-            numBytesInBuffer = run.numBytes;
+            numBytesInBuffer = stream.read(buffer->getData(), tuples.bufferSize);
             posInBuffer = 0;
+            DASSERT(numBytesInBuffer > 0);
         }
         const auto numBytesToCopy = std::min(numBytes, numBytesInBuffer - posInBuffer);
         memcpy(output, buffer->getData() + posInBuffer, numBytesToCopy);
@@ -337,7 +262,8 @@ std::unique_ptr<FactorizedTable> SpilledTuples::Reader::readBatch(
         }
     } overflowReader{*this, allocateOverflow};
 
-    auto batch = std::make_unique<FactorizedTable>(&tuples.memoryManager, tuples.schema.copy());
+    auto batch =
+        std::make_unique<FactorizedTable>(&tuples.file->getMemoryManager(), tuples.schema.copy());
     const auto isFull = [&] {
         return batch->getNumTuples() >= batch->getNumTuplesPerBlock() ||
                overflowReader.numBytesRead >= MAX_BATCH_OVERFLOW;
@@ -348,11 +274,12 @@ std::unique_ptr<FactorizedTable> SpilledTuples::Reader::readBatch(
     while (numTuplesLeft > 0 && (hasSameLists || !isFull())) {
         auto* tuple = batch->appendEmptyTuple();
         readBytes(tuple, tuples.schema.getNumBytesPerTuple());
-        tuples.forEachOverflowValue(tuple, [&](const OverflowColumn& column, uint8_t* value) {
-            if (!hasSameLists || !tuples.isList(column)) {
-                column.read(value, overflowReader);
-            }
-        });
+        forEachOverflowValue(tuples.schema, tuples.overflowColumns, tuple,
+            [&](const OverflowColumn& column, uint8_t* value) {
+                if (!hasSameLists || !tuples.isList(column)) {
+                    column.read(value, overflowReader);
+                }
+            });
         if (hasSameLists) {
             for (const auto offset : tuples.listOffsets) {
                 memcpy(tuple + offset, previousTuple + offset, sizeof(overflow_value_t));
