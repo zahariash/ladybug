@@ -1,0 +1,117 @@
+-DATASET CSV empty
+-BUFFER_POOL_SIZE 104857600
+-SKIP_IN_MEM
+--
+
+# More groups than fit in the buffer pool.
+-DEFINE_STATEMENT_BLOCK LOAD [
+-STATEMENT CREATE NODE TABLE N(id INT64 PRIMARY KEY, name STRING, v INT64, d DOUBLE);
+---- ok
+-STATEMENT COPY N FROM (UNWIND range(1, 250000) AS i RETURN i, CASE WHEN i % 5000 = 0 THEN NULL WHEN i % 3 = 0 THEN 'a long name with number ' + string(i) ELSE 'n' + string(i) END, i % 1000, i / 4.0);
+---- ok
+-STATEMENT COPY N FROM (UNWIND range(250001, 500000) AS i RETURN i, CASE WHEN i % 5000 = 0 THEN NULL WHEN i % 3 = 0 THEN 'a long name with number ' + string(i) ELSE 'n' + string(i) END, i % 1000, i / 4.0);
+---- ok
+-STATEMENT COPY N FROM (UNWIND range(500001, 750000) AS i RETURN i, CASE WHEN i % 5000 = 0 THEN NULL WHEN i % 3 = 0 THEN 'a long name with number ' + string(i) ELSE 'n' + string(i) END, i % 1000, i / 4.0);
+---- ok
+-STATEMENT COPY N FROM (UNWIND range(750001, 1000000) AS i RETURN i, CASE WHEN i % 5000 = 0 THEN NULL WHEN i % 3 = 0 THEN 'a long name with number ' + string(i) ELSE 'n' + string(i) END, i % 1000, i / 4.0);
+---- ok
+-STATEMENT COPY N FROM (UNWIND range(1000001, 1250000) AS i RETURN i, CASE WHEN i % 5000 = 0 THEN NULL WHEN i % 3 = 0 THEN 'a long name with number ' + string(i) ELSE 'n' + string(i) END, i % 1000, i / 4.0);
+---- ok
+-STATEMENT COPY N FROM (UNWIND range(1250001, 1500000) AS i RETURN i, CASE WHEN i % 5000 = 0 THEN NULL WHEN i % 3 = 0 THEN 'a long name with number ' + string(i) ELSE 'n' + string(i) END, i % 1000, i / 4.0);
+---- ok
+]
+
+-CASE GroupsAreSpilled
+-INSERT_STATEMENT_BLOCK LOAD
+-STATEMENT MATCH (a:N) WITH a.id AS k, count(*) AS n, sum(a.v) AS s RETURN count(*), sum(k), sum(n), sum(s);
+---- 1
+1500000|1125000750000|1500000|749250000
+-LOG LongStringsAndNulls
+-STATEMENT MATCH (a:N) WITH a.name AS k, count(*) AS n, sum(a.id) AS s RETURN count(*), count(k), sum(size(k)), max(n), sum(s);
+---- 1
+1499701|1499700|22384415|300|1125000750000
+-STATEMENT MATCH (a:N) WITH a.name AS k, sum(a.id) AS s ORDER BY s DESC LIMIT 3 RETURN k, s;
+---- 3
+|225750000
+n1499999|1499999
+n1499998|1499998
+-LOG MergedStates
+-STATEMENT MATCH (a:N) WITH a.id % 1000000 AS k, count(a.name) AS n, sum(a.d) AS s, avg(a.d) AS e, min(a.id) AS lo, max(a.id) AS hi RETURN count(*), sum(n), sum(s), sum(e), sum(lo), sum(hi);
+---- 1
+1000000|1499700|281250187500.000000|187500125000.000000|500000500000|1000000500000
+-LOG SeveralKeysAndDistinct
+-STATEMENT MATCH (a:N) WITH DISTINCT a.v AS v, a.d AS d, CASE WHEN a.id % 2 = 0 THEN a.id END AS x RETURN count(*), count(x), sum(v), sum(d);
+---- 1
+1500000|750000|749250000|281250187500.000000
+-LOG TwoAggregatesInOneQuery
+-STATEMENT MATCH (a:N) WITH a.id AS k, a.v AS v, count(*) AS n WITH k % 1200000 AS k2, sum(n) AS m, max(v) AS x RETURN count(*), sum(m), sum(x);
+---- 1
+1200000|1500000|599400000
+
+-CASE DistinctValuesAreSpilled
+-INSERT_STATEMENT_BLOCK LOAD
+-STATEMENT MATCH (a:N) WITH a.id % 700000 AS k, count(DISTINCT a.name) AS n, sum(a.v) AS s RETURN count(*), sum(n), max(n), sum(s);
+---- 1
+700000|1499700|3|749250000
+-LOG FewGroups
+-STATEMENT MATCH (a:N) WITH a.v % 3 AS k, count(DISTINCT a.id % 1000000) AS n, sum(DISTINCT a.id) AS s, max(DISTINCT a.name) AS m, count(*) AS c RETURN k, n, s, m, c ORDER BY k;
+---- 3
+0|334000|375751249500|n998999|501000
+1|333000|374624500500|n999997|499500
+2|333000|374625000000|n999998|499500
+-LOG NoGroups
+-STATEMENT MATCH (a:N) RETURN count(DISTINCT a.name), sum(DISTINCT a.id % 1000000), min(DISTINCT a.name), count(*);
+---- 1
+1499700|499999500000|a long name with number 1000002|1500000
+
+-CASE StatesWithStringsAndListsAreSpilled
+-INSERT_STATEMENT_BLOCK LOAD
+-STATEMENT MATCH (a:N) WITH a.id % 700000 AS k, min(a.name) AS lo, max(a.name) AS hi RETURN count(*), count(lo), sum(size(lo)), sum(size(hi)), min(lo), max(hi);
+---- 1
+700000|699860|16659631|4988839|a long name with number 1000002|n999998
+-LOG Collect
+-STATEMENT MATCH (a:N) WITH a.id % 700000 AS k, collect(a.name) AS l RETURN count(*), sum(size(l)), sum(size(CAST(l AS STRING))), sum(CASE WHEN size(l) = 2 THEN 1 ELSE 0 END);
+---- 1
+700000|1499700|24584255|599880
+-LOG CollectKeepsTheOrder
+-STATEMENT MATCH (a:N) WHERE a.id <= 1000000 WITH a ORDER BY a.id DESC LIMIT 5000000 WITH a.id % 700000 AS k, collect(a.id) AS l WHERE size(l) > 1 RETURN count(*), sum(CASE WHEN l[1] > l[2] THEN 1 ELSE 0 END);
+---- 1
+300000|300000
+
+-CASE NestedKeysAreSpilled
+-INSERT_STATEMENT_BLOCK LOAD
+-STATEMENT MATCH (a:N) WITH [a.id, NULL] AS k, count(*) AS n RETURN count(*), sum(k[1]), count(k[2]), sum(n);
+---- 1
+1500000|1125000750000|0|1500000
+-LOG Struct
+-STATEMENT MATCH (a:N) WITH {x: a.id % 1200000, y: [a.name]} AS k, count(*) AS n RETURN count(*), sum(k.x), sum(size(k.y[1])), sum(n);
+---- 1
+1499940|764990400000|22384415|1500000
+-LOG Node
+-STATEMENT MATCH (a:N) WITH a, count(*) AS n RETURN count(*), sum(a.id), sum(size(a.name)), sum(n);
+---- 1
+1500000|1125000750000|22384415|1500000
+
+-CASE DuplicatesAreMergedBeforeSpilling
+-STATEMENT CALL spill_to_disk=false;
+---- ok
+-LOG Groups
+-STATEMENT UNWIND range(1, 5000000) AS i WITH (i * 7919) % 100000 AS k, count(*) AS n, sum(i) AS s RETURN count(*), sum(k), min(n), max(n), sum(s);
+---- 1
+100000|4999950000|50|50|12500002500000
+-LOG DistinctValuesOfGroups
+-STATEMENT UNWIND range(1, 5000000) AS i WITH i % 5 AS k, count(DISTINCT (i * 7919) % 100000) AS n, count(*) AS c RETURN count(*), sum(k), min(n), max(n), sum(c);
+---- 1
+5|10|20000|20000|5000000
+-LOG DistinctValuesWithoutGroups
+-STATEMENT UNWIND range(1, 5000000) AS i RETURN count(DISTINCT (i * 7919) % 100000), sum(DISTINCT (i * 7919) % 100000), count(*);
+---- 1
+100000|4999950000|5000000
+
+-CASE GroupsAreNotSpilledWhenDisabled
+-INSERT_STATEMENT_BLOCK LOAD
+-STATEMENT CALL spill_to_disk=false;
+---- ok
+-STATEMENT MATCH (a:N) WITH a.id AS k, count(*) AS n, sum(a.v) AS s RETURN count(*), sum(k), sum(n), sum(s);
+---- error
+Buffer manager exception: Unable to allocate memory! The buffer pool is full and no memory could be freed!
