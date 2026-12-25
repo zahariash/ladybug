@@ -66,12 +66,30 @@ void HashJoinBuild::initGlobalStateInternal(ExecutionContext* /*context*/) {
 }
 
 void HashJoinBuild::finalizeInternal(ExecutionContext* /*context*/) {
+    if (auto* spiller = sharedState->getSpiller()) {
+        spiller->finishBuild(*sharedState->getHashTable());
+        return;
+    }
     auto numTuples = sharedState->getHashTable()->getNumEntries();
     sharedState->getHashTable()->allocateHashSlots(numTuples);
     sharedState->getHashTable()->buildHashSlots();
 }
 
+void HashJoinBuild::mergeIntoSharedState(uint64_t numUncheckedTuples) {
+    if (auto* spiller = sharedState->getSpiller()) {
+        spiller->addBuildTuples(numUncheckedTuples, *hashTable);
+        if (spiller->isSpilled()) {
+            spiller->spillBuildTuples(*hashTable);
+            return;
+        }
+    }
+    sharedState->mergeLocalHashTable(*hashTable);
+}
+
 void HashJoinBuild::executeInternal(ExecutionContext* context) {
+    static constexpr uint64_t NUM_TUPLES_PER_MEMORY_CHECK = 1024;
+    uint64_t numUncheckedTuples = 0;
+    auto* spiller = sharedState->getSpiller();
     // Append thread-local tuples
     while (children[0]->getNextTuple(context)) {
         uint64_t numAppended = 0u;
@@ -79,9 +97,14 @@ void HashJoinBuild::executeInternal(ExecutionContext* context) {
             numAppended += appendVectors();
         }
         metrics->numOutputTuple.increase(numAppended);
+        numUncheckedTuples += numAppended;
+        if (spiller && numUncheckedTuples >= NUM_TUPLES_PER_MEMORY_CHECK) {
+            spiller->addBuildTuples(numUncheckedTuples, *hashTable);
+            numUncheckedTuples = 0;
+        }
     }
     // Merge with global hash table once local tuples are all appended.
-    sharedState->mergeLocalHashTable(*hashTable);
+    mergeIntoSharedState(numUncheckedTuples);
 }
 
 } // namespace processor

@@ -89,7 +89,8 @@ public:
         FactorizedTableSchema tableSchema);
 
     //! merge aggregate hash table by combining aggregate states under the same key
-    void merge(FactorizedTable&& other);
+    //! the states of distinct functions are only complete in groups that were spilled
+    void merge(FactorizedTable&& table, bool mergeDistinctStates = false);
     void merge(AggregateHashTable&& other) { merge(std::move(*other.factorizedTable)); }
     // Must be called after merging hash tables with distinct functions, but only when the
     // merged distinct tuples match the merged non-distinct tuples
@@ -308,6 +309,17 @@ public:
     virtual void appendDistinctTuple(size_t /*distinctFuncIndex*/, std::span<uint8_t> /*tuple*/,
         common::hash_t /*hash*/) = 0;
     virtual void appendOverflow(common::InMemOverflowBuffer&& overflowBuffer) = 0;
+    // Returns false if the values are not spilled and have to be appended one by one.
+    virtual bool spillDistinctTable(size_t /*distinctFuncIndex*/,
+        const FactorizedTable& /*table*/) {
+        return false;
+    }
+    // Takes the tuples of the table together with their overflow data. The caller clears the table.
+    virtual void appendTable(FactorizedTable& table, ft_col_offset_t hashOffset) {
+        // Other threads can read appended tuples at once, also after this one has failed.
+        appendOverflow(std::move(*table.getInMemOverflowBuffer()));
+        appendTuples(table, hashOffset);
+    }
 };
 
 // Fixed-sized Aggregate hash table that flushes tuples into partitions in the

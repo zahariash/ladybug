@@ -1,9 +1,11 @@
 #pragma once
 
 #include <functional>
+#include <optional>
 #include <utility>
 
 #include "common/in_mem_overflow_buffer.h"
+#include "common/vector/row_overflow.h"
 #include "common/vector/value_vector.h"
 #include "function/function.h"
 
@@ -34,6 +36,17 @@ using aggr_combine_function_t = std::function<void(uint8_t* state, uint8_t* othe
     common::InMemOverflowBuffer* overflowBuffer)>;
 using aggr_finalize_function_t = std::function<void(uint8_t* state)>;
 
+// Moves the memory that a state points to out of and back into memory. Both functions are empty for
+// states that are plain bytes.
+struct AggregateStateOverflow {
+    std::function<void(const uint8_t* state, const common::LogicalType& inputType,
+        common::RowOverflowWriter& writer)>
+        write;
+    std::function<void(uint8_t* state, const common::LogicalType& inputType,
+        common::RowOverflowReader& reader)>
+        read;
+};
+
 struct AggregateFunction final : public ScalarOrAggregateFunction {
     bool isDistinct;
     bool needToHandleNulls = false;
@@ -45,6 +58,8 @@ struct AggregateFunction final : public ScalarOrAggregateFunction {
     std::unique_ptr<AggregateState> initialNullAggregateState;
     // Rewrite aggregate on NODE/REL, e.g. COUNT(a) -> COUNT(a._id)
     param_rewrite_function_t paramRewriteFunc;
+    // Only set if states can be written to disk.
+    std::optional<AggregateStateOverflow> stateOverflow;
 
     AggregateFunction(std::string name, std::vector<common::LogicalTypeID> parameterTypeIDs,
         common::LogicalTypeID returnTypeID, aggr_initialize_function_t initializeFunc,
