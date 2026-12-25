@@ -15,6 +15,7 @@ add_lbug_test(types_test
         value_vector_test.cpp
         string_test.cpp
         temporal_arith_test.cpp
+        utf8_validation_test.cpp
         time_test.cpp
         timestamp_test.cpp
         vfs_test.cpp
