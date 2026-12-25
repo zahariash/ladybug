@@ -32,6 +32,7 @@ void OrderBy::initLocalStateInternal(ResultSet* resultSet, ExecutionContext* con
 
 void OrderBy::initGlobalStateInternal(ExecutionContext* /*context*/) {
     sharedState->init(info);
+    spiller->reset(*sharedState);
 }
 
 void OrderBy::executeInternal(ExecutionContext* context) {
@@ -39,9 +40,10 @@ void OrderBy::executeInternal(ExecutionContext* context) {
     while (children[0]->getNextTuple(context)) {
         for (auto i = 0u; i < resultSet->multiplicity; i++) {
             localState.append(orderByVectors, payloadVectors);
+            spiller->checkMemory(localState, *context->clientContext);
         }
     }
-    localState.finalize(*sharedState);
+    spiller->finishThread(localState, *sharedState, *context->clientContext);
 }
 
 } // namespace processor

@@ -6,7 +6,9 @@ add_library(lbug_processor_operator_order_by
         order_by_merge.cpp
         order_by_scan.cpp
         radix_sort.cpp
+        sort_spiller.cpp
         sort_state.cpp
+        sorted_runs.cpp
         top_k.cpp
         top_k_scanner.cpp)
 

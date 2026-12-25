@@ -27,6 +27,49 @@ struct StrKeyColInfo {
     bool isAscOrder;
 };
 
+// Whether the left encoded key sorts after the right one. getString(key, column) returns the full
+// value of a string column, of which the key only has the first bytes.
+template<typename GET_STRING>
+bool isKeyWithStringsGreater(const uint8_t* leftKey, const uint8_t* rightKey,
+    uint32_t numBytesToCompare, const std::vector<StrKeyColInfo>& strKeyColsInfo,
+    GET_STRING&& getString) {
+    // We can't simply use memcmp to compare tuples if there are string columns.
+    // We should only compare the binary strings starting from the last compared string column
+    // till the next string column.
+    uint64_t lastComparedBytes = 0;
+    for (const auto& column : strKeyColsInfo) {
+        const auto endOfColumn = column.colOffsetInEncodedKeyBlock + column.getEncodingSize();
+        const auto result = memcmp(leftKey + lastComparedBytes, rightKey + lastComparedBytes,
+            endOfColumn - lastComparedBytes);
+        if (result != 0) {
+            return result > 0;
+        }
+        lastComparedBytes = endOfColumn;
+        const auto* leftColumn = leftKey + column.colOffsetInEncodedKeyBlock;
+        const auto* rightColumn = rightKey + column.colOffsetInEncodedKeyBlock;
+        if (OrderByKeyEncoder::isNullVal(leftColumn, column.isAscOrder)) {
+            continue;
+        }
+        // Two short strings are equal here, and a long one is greater than a short one.
+        const auto isLeftLong = OrderByKeyEncoder::isLongStr(leftColumn, column.isAscOrder);
+        const auto isRightLong = OrderByKeyEncoder::isLongStr(rightColumn, column.isAscOrder);
+        if (isLeftLong != isRightLong) {
+            return isLeftLong == column.isAscOrder;
+        }
+        if (isLeftLong) {
+            const common::string_t leftString = getString(leftKey, column);
+            const common::string_t rightString = getString(rightKey, column);
+            if (leftString != rightString) {
+                return (leftString > rightString) == column.isAscOrder;
+            }
+        }
+    }
+    // Compare the remaining bytes after the last string column (e.g. numeric keys following a
+    // STRING key). The encoded bytes already embed ASC/DESC.
+    return memcmp(leftKey + lastComparedBytes, rightKey + lastComparedBytes,
+               numBytesToCompare - lastComparedBytes) > 0;
+}
+
 class MergedKeyBlocks {
 public:
     MergedKeyBlocks(uint32_t numBytesPerTuple, uint64_t numTuples,
@@ -40,6 +83,8 @@ public:
         return keyBlocks[tupleIdx / numTuplesPerBlock]->getData() +
                numBytesPerTuple * (tupleIdx % numTuplesPerBlock);
     }
+
+    inline const std::vector<std::shared_ptr<DataBlock>>& getKeyBlocks() const { return keyBlocks; }
 
     inline uint64_t getNumTuples() const { return numTuples; }
 
