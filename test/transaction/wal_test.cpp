@@ -694,6 +694,30 @@ TEST_F(WalTest, ClosingSyncsAsynchronousCommits) {
     EXPECT_EQ(failingFSPtr->getSyncCount(), 1);
 }
 
+// Commits that arrive during a background sync are synced too when the database closes meanwhile.
+TEST_F(WalTest, ClosingDuringABackgroundSyncSyncsLaterCommits) {
+    VirtualFileSystem vfs;
+    auto failingFS = std::make_unique<FailingSyncFileSystem>(false /* failSync */);
+    auto* failingFSPtr = failingFS.get();
+    vfs.registerFileSystem(std::move(failingFS));
+    auto* context = conn->getClientContext();
+    ASSERT_TRUE(conn->query("CALL asynchronous_commit=true;")->isSuccess());
+    auto wal = std::make_unique<lbug::storage::WAL>("failing-sync://db", false /* readOnly */,
+        false /* enableChecksums */, &vfs);
+    auto first = committedLocalWAL(context, "first");
+    auto second = committedLocalWAL(context, "second");
+    failingFSPtr->blockNextSync();
+    EXPECT_EQ(commitError(*wal, *first, context), "");
+    failingFSPtr->waitForBlockedSync();
+    EXPECT_EQ(commitError(*wal, *second, context), "");
+    std::thread close([&] { wal.reset(); });
+    // Lets the close request reach the thread before its sync ends.
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    failingFSPtr->releaseSync();
+    close.join();
+    EXPECT_EQ(failingFSPtr->getSyncCount(), 2);
+}
+
 // A checkpoint that keeps the active WAL syncs the asynchronous commits this way before it starts.
 TEST_F(WalTest, SyncCommitsWaitsForAsynchronousCommits) {
     VirtualFileSystem vfs;

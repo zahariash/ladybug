@@ -413,7 +413,8 @@ void WAL::runBackgroundSync() {
             syncInProgress = false;
             groupCommitCV.notify_all();
         }
-        if (stopBackgroundSyncRequested) {
+        // Commits that arrived during the sync still need one before closing.
+        if (stopBackgroundSyncRequested && !hasWork()) {
             return;
         }
     }
