@@ -101,6 +101,7 @@ void SpilledTuples::close() {
 #else
     file.reset();
 #endif
+    memoryManager.getBufferManager()->getSpillSpace().release(fileSize);
 }
 
 template<typename BYTE, typename FUNC>
@@ -184,6 +185,7 @@ void SpilledTuples::appendBytes(Partition& partition, const uint8_t* data, uint6
 
 void SpilledTuples::writeBuffer(Partition& partition) {
     const auto numBytes = partition.numBytesInBuffer;
+    memoryManager.getBufferManager()->getSpillSpace().reserve(numBytes, file->path);
     const auto fileOffset = fileSize.fetch_add(numBytes);
     file->writeFile(partition.buffer->getData(), numBytes, fileOffset);
     partition.runs.push_back({fileOffset, numBytes});

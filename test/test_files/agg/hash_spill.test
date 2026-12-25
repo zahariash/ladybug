@@ -115,3 +115,33 @@ n1499998|1499998
 -STATEMENT MATCH (a:N) WITH a.id AS k, count(*) AS n, sum(a.v) AS s RETURN count(*), sum(k), sum(n), sum(s);
 ---- error
 Buffer manager exception: Unable to allocate memory! The buffer pool is full and no memory could be freed!
+
+-CASE TemporaryFilesAreLimited
+-INSERT_STATEMENT_BLOCK LOAD
+-LOG TooSmallForTheQuery
+-STATEMENT CALL max_spill_size=1000000;
+---- ok
+-STATEMENT MATCH (a:N) WITH a.id AS k, count(*) AS n, sum(a.v) AS s RETURN count(*), sum(k), sum(n), sum(s);
+---- error
+Runtime exception: The temporary files of all queries would take more than 1000000 bytes. Use CALL max_spill_size=<number of bytes> to change this limit.
+-LOG SpaceIsFreeAgainAfterEachQuery
+-STATEMENT CALL max_spill_size=150000000;
+---- ok
+-STATEMENT MATCH (a:N) WITH a.id AS k, count(*) AS n, sum(a.v) AS s RETURN count(*), sum(k), sum(n), sum(s);
+---- 1
+1500000|1125000750000|1500000|749250000
+-STATEMENT MATCH (a:N) WITH a.id AS k, count(*) AS n, sum(a.v) AS s RETURN count(*), sum(k), sum(n), sum(s);
+---- 1
+1500000|1125000750000|1500000|749250000
+-STATEMENT MATCH (a:N) WITH a.id AS k, count(*) AS n, sum(a.v) AS s RETURN count(*), sum(k), sum(n), sum(s);
+---- 1
+1500000|1125000750000|1500000|749250000
+-LOG BackToTheDefault
+-STATEMENT CALL max_spill_size=0;
+---- ok
+-STATEMENT CALL current_setting('max_spill_size') RETURN *;
+---- 1
+0
+-STATEMENT MATCH (a:N) WITH a.id AS k, count(*) AS n, sum(a.v) AS s RETURN count(*), sum(k), sum(n), sum(s);
+---- 1
+1500000|1125000750000|1500000|749250000
