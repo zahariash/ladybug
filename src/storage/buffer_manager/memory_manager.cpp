@@ -131,6 +131,7 @@ std::unique_ptr<MemoryBuffer> MemoryManager::allocateBuffer(bool initializeToZer
         }
         buffer = bm->pin(*fh, pageIdx, PageReadPolicy::DONT_READ_PAGE);
     }
+    numPinnedPages++;
     auto memoryBuffer = std::make_unique<MemoryBuffer>(this, pageIdx, buffer);
     if (initializeToZero) {
         memset(memoryBuffer->getBuffer().data(), 0, pageSize);
@@ -209,6 +210,7 @@ void MemoryManager::freeBlock(page_idx_t pageIdx, std::span<uint8_t> buffer) {
         std::free(buffer.data());
     } else {
         bm->unpin(*fh, pageIdx);
+        numPinnedPages--;
     }
 }
 
@@ -220,6 +222,10 @@ void MemoryManager::updateUsedMemoryForFreedBlock(page_idx_t pageIdx, std::span<
         std::unique_lock<std::mutex> lock(allocatorLock);
         freePages.push(pageIdx);
     }
+}
+
+uint64_t MemoryManager::getMemoryInUse() const {
+    return bm->nonEvictableMemory + numPinnedPages * TEMP_PAGE_SIZE;
 }
 
 uint64_t MemoryManager::getMaxReusableBuffers() const {

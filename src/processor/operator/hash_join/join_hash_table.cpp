@@ -1,11 +1,13 @@
 #include "processor/operator/hash_join/join_hash_table.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 
 #include "common/utils.h"
 #include "function/hash/vector_hash_functions.h"
 #include "processor/result/factorized_table.h"
+#include "processor/result/spilled_tuples.h"
 
 using namespace lbug::common;
 using namespace lbug::storage;
@@ -22,6 +24,11 @@ JoinHashTable::JoinHashTable(MemoryManager& memoryManager, logical_type_vec_t ke
     // Prev pointer is always the last column in the table.
     prevPtrColOffset = tableSchema.getColOffset(tableSchema.getNumColumns() - PREV_PTR_COL_IDX);
     factorizedTable = std::make_unique<FactorizedTable>(&memoryManager, std::move(tableSchema));
+}
+
+std::unique_ptr<JoinHashTable> JoinHashTable::createEmptyCopy() const {
+    return std::make_unique<JoinHashTable>(*memoryManager, LogicalType::copy(keyTypes),
+        getTableSchema()->copy(), matchNullKeys);
 }
 
 // Returns false if no tuple has all keys non-null. Only the unflat keys' state is compacted
@@ -153,8 +160,12 @@ uint64_t JoinHashTable::appendVectorWithSorting(ValueVector* keyVector,
     return numTuplesToAppend;
 }
 
-void JoinHashTable::allocateHashSlots(uint64_t numTuples) {
-    setMaxNumHashSlots(nextPowerOfTwo(numTuples * 2));
+uint64_t JoinHashTable::getNumHashSlots(uint64_t numTuples) {
+    return nextPowerOfTwo(numTuples * 2);
+}
+
+void JoinHashTable::allocateNumHashSlots(uint64_t numSlots) {
+    setMaxNumHashSlots(numSlots);
     auto numSlotsPerBlock = (uint64_t)1 << numSlotsPerBlockLog2;
     auto numBlocksNeeded = (maxNumHashSlots + numSlotsPerBlock - 1) / numSlotsPerBlock;
     while (hashSlotsBlocks.size() < numBlocksNeeded) {
@@ -162,17 +173,32 @@ void JoinHashTable::allocateHashSlots(uint64_t numTuples) {
     }
 }
 
+template<typename FUNC>
+void JoinHashTable::insertTuples(const DataBlock& tupleBlock, FUNC&& insert) const {
+    uint8_t* tuple = tupleBlock.getData();
+    for (auto i = 0u; i < tupleBlock.numTuples; i++) {
+        setPrevTupleValue(tuple, insert(tuple));
+        tuple += getTableSchema()->getNumBytesPerTuple();
+    }
+}
+
 void JoinHashTable::buildHashSlots() {
     for (auto& tupleBlock : factorizedTable->getTupleDataBlocks()) {
-        uint8_t* tuple = tupleBlock->getData();
-        for (auto i = 0u; i < tupleBlock->numTuples; i++) {
-            auto lastSlotEntryInHT = insertEntry(tuple);
-            auto prevPtr = tuple + prevPtrColOffset;
-            memcpy(reinterpret_cast<void*>(prevPtr), reinterpret_cast<void*>(&lastSlotEntryInHT),
-                sizeof(uint8_t*));
-            tuple += getTableSchema()->getNumBytesPerTuple();
-        }
+        insertTuples(*tupleBlock, [&](uint8_t* tuple) { return insertEntry(tuple); });
     }
+}
+
+void JoinHashTable::buildHashSlotsConcurrently(idx_t blockIdx) {
+    insertTuples(*factorizedTable->getTupleDataBlocks()[blockIdx], [&](uint8_t* tuple) {
+        return std::atomic_ref(*findHashSlot(tuple)).exchange(tuple, std::memory_order_relaxed);
+    });
+}
+
+void JoinHashTable::append(const SpilledTuples& tuples, uint64_t partitionIdx) {
+    auto* overflowBuffer = factorizedTable->getInMemOverflowBuffer();
+    tuples.read(
+        partitionIdx, [&](uint64_t size) { return overflowBuffer->allocateSpace(size); },
+        [&](FactorizedTable&& batch) { factorizedTable->merge(batch); });
 }
 
 void JoinHashTable::probe(const std::vector<ValueVector*>& keyVectors, ValueVector& hashVector,

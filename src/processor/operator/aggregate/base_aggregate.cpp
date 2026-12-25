@@ -1,7 +1,10 @@
 #include "processor/operator/aggregate/base_aggregate.h"
 
+#include <thread>
+
 #include "main/client_context.h"
 #include "processor/operator/aggregate/aggregate_hash_table.h"
+#include "processor/result/spilled_tuples.h"
 #include <bit>
 
 using namespace lbug::function;
@@ -40,6 +43,7 @@ void BaseAggregate::initLocalStateInternal(ResultSet* resultSet, ExecutionContex
 }
 
 void BaseAggregateSharedState::HashTableQueue::clear() {
+    mergedBlocks.clear();
     delete headBlock.exchange(nullptr);
     TupleBlock* block = nullptr;
     while (queuedTuples.pop(block)) {
@@ -59,8 +63,8 @@ void BaseAggregateSharedState::HashTableQueue::appendTuple(std::span<uint8_t> tu
             continue;
         }
         auto posToWrite = block->numTuplesReserved++;
-        if (posToWrite < block->table.getNumTuplesPerBlock()) {
-            memcpy(block->table.getTuple(posToWrite), tuple.data(), tuple.size());
+        if (posToWrite < block->capacity) {
+            memcpy(block->table->getTuple(posToWrite), tuple.data(), tuple.size());
             block->numTuplesWritten++;
             return;
         }
@@ -79,21 +83,63 @@ void BaseAggregateSharedState::HashTableQueue::appendTuple(std::span<uint8_t> tu
     }
 }
 
+void BaseAggregateSharedState::HashTableQueue::mergeFullBlocksInto(AggregateHashTable& hashTable,
+    AggregateSpiller::MergedTuples& merged) {
+    const auto numGroups = hashTable.getNumEntries();
+    const auto numBytesPerTuple = tableSchema.getNumBytesPerTuple();
+    uint64_t numTuples = 0;
+    TupleBlock* block = nullptr;
+    // Other threads can add blocks faster than this one merges them.
+    for (auto i = queuedTuples.approxSize(); i > 0 && queuedTuples.pop(block); i--) {
+        mergedBlocks.emplace_back(block);
+        while (block->numTuplesWritten < block->capacity) {
+            std::this_thread::yield();
+        }
+        numTuples += block->capacity;
+        hashTable.merge(std::move(*block->table));
+        block->table.reset();
+    }
+    const auto numDuplicates = numTuples - (hashTable.getNumEntries() - numGroups);
+    merged.numTuples += numTuples;
+    merged.numBytes += numTuples * numBytesPerTuple;
+    merged.numDuplicates += numDuplicates;
+    merged.numBytesOfDuplicates += numDuplicates * numBytesPerTuple;
+}
+
 void BaseAggregateSharedState::HashTableQueue::mergeInto(AggregateHashTable& hashTable) {
+    mergedBlocks.clear();
     TupleBlock* partitionToMerge = nullptr;
     auto headBlock = this->headBlock.load();
     while (queuedTuples.pop(partitionToMerge)) {
-        DASSERT(
-            partitionToMerge->numTuplesWritten == partitionToMerge->table.getNumTuplesPerBlock());
-        hashTable.merge(std::move(partitionToMerge->table));
+        DASSERT(partitionToMerge->numTuplesWritten == partitionToMerge->capacity);
+        hashTable.merge(std::move(*partitionToMerge->table));
         delete partitionToMerge;
     }
     if (headBlock != nullptr && headBlock->numTuplesWritten > 0) {
-        headBlock->table.resize(headBlock->numTuplesWritten);
-        hashTable.merge(std::move(headBlock->table));
+        headBlock->table->resize(headBlock->numTuplesWritten);
+        hashTable.merge(std::move(*headBlock->table));
     }
     delete headBlock;
     this->headBlock = nullptr;
+}
+
+void BaseAggregateSharedState::HashTableQueue::spillInto(SpilledTuples& spilledTuples,
+    const AggregateHashTable* mergedTuples) {
+    mergedBlocks.clear();
+    const auto hashOffset = tableSchema.getColOffset(tableSchema.getNumColumns() - 1);
+    if (mergedTuples) {
+        const auto& table = *mergedTuples->getFactorizedTable();
+        spilledTuples.append(table, table.getNumTuples(), hashOffset);
+    }
+    TupleBlock* block = nullptr;
+    while (queuedTuples.pop(block)) {
+        const std::unique_ptr<TupleBlock> owner{block};
+        spilledTuples.append(*block->table, block->numTuplesWritten, hashOffset);
+    }
+    const std::unique_ptr<TupleBlock> head{headBlock.exchange(nullptr)};
+    if (head) {
+        spilledTuples.append(*head->table, head->numTuplesWritten, hashOffset);
+    }
 }
 
 } // namespace processor

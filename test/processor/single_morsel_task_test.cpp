@@ -102,7 +102,7 @@ TEST_F(SingleMorselTaskTest, OneMorselPerTableScanRunsOnWorkers) {
 
 TEST_F(SingleMorselTaskTest, MergeOfOneSortedRunRunsOnOneThread) {
     auto sortState = std::make_shared<processor::SortSharedState>();
-    processor::OrderByMerge merge{sortState,
+    processor::OrderByMerge merge{sortState, nullptr /* spiller */,
         std::make_shared<processor::KeyBlockMergeTaskDispatcher>(), 0 /* id */,
         OPPrintInfo::EmptyInfo()};
     common::Profiler profiler;

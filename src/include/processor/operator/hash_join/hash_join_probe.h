@@ -3,6 +3,7 @@
 #include "common/enums/join_type.h"
 #include "processor/operator/filtering_operator.h"
 #include "processor/operator/hash_join/hash_join_build.h"
+#include "processor/operator/hash_join/spilled_probe.h"
 #include "processor/operator/physical_operator.h"
 #include "processor/result/result_set.h"
 
@@ -35,6 +36,7 @@ public:
     ProbeDataInfo(const ProbeDataInfo& other)
         : ProbeDataInfo{other.keysDataPos, other.payloadsOutPos} {
         markDataPos = other.markDataPos;
+        spilledProbeInfo = other.spilledProbeInfo;
     }
 
     inline uint32_t getNumPayloads() const { return payloadsOutPos.size(); }
@@ -43,6 +45,7 @@ public:
     std::vector<DataPos> keysDataPos;
     std::vector<DataPos> payloadsOutPos;
     DataPos markDataPos;
+    SpilledProbeInfo spilledProbeInfo;
 };
 
 struct HashJoinProbePrintInfo final : OPPrintInfo {
@@ -88,6 +91,19 @@ public:
     }
 
 private:
+    void finalizeInternal(ExecutionContext* context) override;
+
+    bool prepareProbe(ExecutionContext* context);
+    bool getNextProbeTuples(ExecutionContext* context) {
+        if (!spilledProbe) {
+            return children[0]->getNextTuple(context);
+        }
+        return spilledProbe->getNextTuples([&] { return children[0]->getNextTuple(context); });
+    }
+    JoinHashTable& getHashTable() {
+        return spilledProbe ? spilledProbe->getHashTable() : *sharedState->getHashTable();
+    }
+
     bool getMatchedTuples(ExecutionContext* context) {
         return flatProbe ? getMatchedTuplesForFlatKey(context) :
                            getMatchedTuplesForUnFlatKey(context);
@@ -123,6 +139,9 @@ private:
     common::SelectionVector hashSelVec;
     // The probe rows of a mark join, kept while probing drops their NULL keys.
     common::SelectionVector markInputSelVector;
+
+    bool isPrepared = false;
+    std::unique_ptr<SpilledProbe> spilledProbe;
 };
 
 } // namespace processor

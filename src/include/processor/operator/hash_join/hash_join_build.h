@@ -3,6 +3,7 @@
 #include <mutex>
 
 #include "binder/expression/expression.h"
+#include "hash_join_spiller.h"
 #include "join_hash_table.h"
 #include "processor/operator/physical_operator.h"
 #include "processor/operator/sink.h"
@@ -40,21 +41,30 @@ class HashJoinBuild;
 // task/pipeline, and probed by the HashJoinProbe operators.
 class HashJoinSharedState {
 public:
-    explicit HashJoinSharedState(std::unique_ptr<JoinHashTable> hashTable)
-        : hashTable{std::move(hashTable)} {};
+    explicit HashJoinSharedState(std::unique_ptr<JoinHashTable> hashTable,
+        std::unique_ptr<HashJoinSpiller> spiller = nullptr)
+        : hashTable{std::move(hashTable)}, spiller{std::move(spiller)} {};
 
     void mergeLocalHashTable(JoinHashTable& localHashTable);
 
     JoinHashTable* getHashTable() { return hashTable.get(); }
+    // Is nullptr if the user of the hash table cannot join with a part of it.
+    HashJoinSpiller* getSpiller() { return spiller.get(); }
 
     // Re-arm the shared state for another execution of a cached physical plan: drop the rows
     // and hash slots accumulated by the previous execution. Without this, later executions
     // probe stale rows from earlier executions.
-    void resetForReuse() { hashTable->resetForReuse(); }
+    void resetForReuse() {
+        hashTable->resetForReuse();
+        if (spiller) {
+            spiller->reset();
+        }
+    }
 
 protected:
     std::mutex mtx;
     std::unique_ptr<JoinHashTable> hashTable;
+    std::unique_ptr<HashJoinSpiller> spiller;
 };
 
 struct HashJoinBuildInfo {
@@ -108,6 +118,7 @@ protected:
 
 private:
     void setKeyState(common::DataChunkState* state);
+    void mergeIntoSharedState(uint64_t numUncheckedTuples);
 
 protected:
     std::shared_ptr<HashJoinSharedState> sharedState;

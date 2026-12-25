@@ -322,6 +322,12 @@ static bool isAllowedDeletionPath(const std::string& path, const std::string& db
         return isAllowedDeletionPath((p.parent_path() / p.stem()).string(), dbPath);
     }
 
+    // Spilled tuples: db.lbdb.tmp.<number>
+    if (extension.size() > 1 && extension.find_first_not_of("0123456789", 1) == std::string::npos &&
+        p.stem().extension() == ".tmp") {
+        return isAllowedDeletionPath((p.parent_path() / p.stem()).string(), dbPath);
+    }
+
     // Main DB sidecars: db.lbdb.{wal|shadow|tmp|lock}
     if (extension == ".wal" || extension == ".shadow" || extension == ".tmp" ||
         extension == ".lock" || extension == ".checkpoint") {

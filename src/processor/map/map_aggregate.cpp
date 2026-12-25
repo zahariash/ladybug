@@ -51,9 +51,11 @@ static std::vector<AggregateInfo> getAggregateInputInfos(const expression_vector
     std::vector<AggregateInfo> result;
     for (auto& expression : aggregates) {
         auto aggregateVectorPos = DataPos::getInvalidPos();
+        auto inputType = LogicalType::ANY();
         if (expression->getNumChildren() != 0) { // COUNT(*) has no children
             auto child = expression->getChild(0);
             aggregateVectorPos = DataPos{schema.getExpressionPos(*child)};
+            inputType = child->getDataType().copy();
         }
         std::vector<data_chunk_pos_t> multiplicityChunksPos;
         for (auto& groupPos : unFlatAggregateGroupPosSet) {
@@ -61,12 +63,8 @@ static std::vector<AggregateInfo> getAggregateInputInfos(const expression_vector
                 multiplicityChunksPos.push_back(groupPos);
             }
         }
-        auto aggExpr = expression->constPtrCast<AggregateFunctionExpression>();
-        auto distinctAggKeyType = aggExpr->isDistinct() ?
-                                      expression->getChild(0)->getDataType().copy() :
-                                      LogicalType::ANY();
         result.emplace_back(aggregateVectorPos, std::move(multiplicityChunksPos),
-            std::move(distinctAggKeyType));
+            std::move(inputType));
     }
     return result;
 }
@@ -311,11 +309,11 @@ std::unique_ptr<PhysicalOperator> PlanMapper::mapAggregate(const LogicalOperator
         make_shared<SimpleAggregateSharedState>(clientContext, aggFunctions, aggregateInputInfos);
     auto printInfo = std::make_unique<SimpleAggregatePrintInfo>(aggregates);
     auto aggregate = make_unique<SimpleAggregate>(sharedState, std::move(aggFunctions),
-        copyVector(aggregateInputInfos), std::move(prevOperator), getOperatorID(),
+        std::move(aggregateInputInfos), std::move(prevOperator), getOperatorID(),
         printInfo->copy());
     aggregate->setDescriptor(std::make_unique<ResultSetDescriptor>(inSchema));
-    auto finalizer = std::make_unique<SimpleAggregateFinalize>(sharedState,
-        std::move(aggregateInputInfos), getOperatorID(), printInfo->copy());
+    auto finalizer =
+        std::make_unique<SimpleAggregateFinalize>(sharedState, getOperatorID(), printInfo->copy());
     finalizer->addChild(std::move(aggregate));
     aggFunctions = getAggFunctions(aggregates);
     auto scan = std::make_unique<SimpleAggregateScan>(sharedState,
