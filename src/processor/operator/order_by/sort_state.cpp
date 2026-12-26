@@ -85,10 +85,34 @@ void SortLocalState::append(const std::vector<common::ValueVector*>& keyVectors,
     payloadTable->append(payloadVectors);
 }
 
-void SortLocalState::finalize(lbug::processor::SortSharedState& sharedState) {
-    for (auto& keyBlock : orderByKeyEncoder->getKeyBlocks()) {
+uint64_t SortLocalState::getMemoryUsage() const {
+    return payloadTable->getMemoryUsage() +
+           orderByKeyEncoder->getKeyBlocks().size() * TEMP_PAGE_SIZE;
+}
+
+uint64_t SortLocalState::takeNewKeyMemory() {
+    const auto numKeyBlocks = orderByKeyEncoder->getKeyBlocks().size();
+    return (numKeyBlocks - std::exchange(numKeyBlocksTaken, numKeyBlocks)) * TEMP_PAGE_SIZE;
+}
+
+const std::vector<std::shared_ptr<DataBlock>>& SortLocalState::sortKeyBlocks() {
+    for (const auto& keyBlock : orderByKeyEncoder->getKeyBlocks()) {
         if (keyBlock->numTuples > 0) {
             radixSorter->sortSingleKeyBlock(*keyBlock);
+        }
+    }
+    return orderByKeyEncoder->getKeyBlocks();
+}
+
+void SortLocalState::clear() {
+    payloadTable->clear();
+    orderByKeyEncoder->resetForReuse();
+    numKeyBlocksTaken = orderByKeyEncoder->getKeyBlocks().size();
+}
+
+void SortLocalState::finalize(lbug::processor::SortSharedState& sharedState) {
+    for (const auto& keyBlock : sortKeyBlocks()) {
+        if (keyBlock->numTuples > 0) {
             sharedState.appendLocalSortedKeyBlock(
                 make_shared<MergedKeyBlocks>(orderByKeyEncoder->getNumBytesPerTuple(), keyBlock));
         }

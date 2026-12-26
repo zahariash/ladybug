@@ -1,5 +1,6 @@
 #pragma once
 
+#include "processor/operator/order_by/sort_spiller.h"
 #include "processor/operator/order_by/sort_state.h"
 #include "processor/operator/physical_operator.h"
 
@@ -9,15 +10,18 @@ namespace processor {
 struct OrderByScanLocalState {
     std::vector<common::ValueVector*> vectorsToRead;
     std::unique_ptr<PayloadScanner> payloadScanner;
+    // Used instead if the rows are on disk.
+    std::unique_ptr<SortedRunsScanner> runsScanner;
     uint64_t numTuples = 0;
     uint64_t numTuplesRead = 0;
 
     void init(std::vector<DataPos>& outVectorPos, SortSharedState& sharedState,
-        ResultSet& resultSet);
+        const SortSpiller& spiller, ResultSet& resultSet);
 
     // NOLINTNEXTLINE(readability-make-member-function-const): Updates vectorsToRead.
     uint64_t scan() {
-        uint64_t tuplesRead = payloadScanner->scan(vectorsToRead);
+        const auto tuplesRead =
+            runsScanner ? runsScanner->scan(vectorsToRead) : payloadScanner->scan(vectorsToRead);
         numTuplesRead += tuplesRead;
         return tuplesRead;
     }
@@ -30,10 +34,10 @@ class OrderByScan final : public PhysicalOperator {
 
 public:
     OrderByScan(std::vector<DataPos> outVectorPos, std::shared_ptr<SortSharedState> sharedState,
-        uint32_t id, std::unique_ptr<OPPrintInfo> printInfo)
+        std::shared_ptr<SortSpiller> spiller, uint32_t id, std::unique_ptr<OPPrintInfo> printInfo)
         : PhysicalOperator{type_, id, std::move(printInfo)}, outVectorPos{std::move(outVectorPos)},
           localState{std::make_unique<OrderByScanLocalState>()},
-          sharedState{std::move(sharedState)} {}
+          sharedState{std::move(sharedState)}, spiller{std::move(spiller)} {}
 
     bool isSource() const override { return true; }
     // Ordered table should be scanned in single-thread mode.
@@ -44,8 +48,8 @@ public:
     void initLocalStateInternal(ResultSet* resultSet, ExecutionContext* context) override;
 
     std::unique_ptr<PhysicalOperator> copy() override {
-        auto result =
-            std::make_unique<OrderByScan>(outVectorPos, sharedState, id, printInfo->copy());
+        auto result = std::make_unique<OrderByScan>(outVectorPos, sharedState, spiller, id,
+            printInfo->copy());
         result->addChild(children[0]->copy());
         return result;
     }
@@ -53,9 +57,13 @@ public:
     double getProgress(ExecutionContext* context) const override;
 
 private:
+    void finalizeInternal(ExecutionContext* /*context*/) override { spiller->close(); }
+
+private:
     std::vector<DataPos> outVectorPos;
     std::unique_ptr<OrderByScanLocalState> localState;
     std::shared_ptr<SortSharedState> sharedState;
+    std::shared_ptr<SortSpiller> spiller;
 };
 
 } // namespace processor

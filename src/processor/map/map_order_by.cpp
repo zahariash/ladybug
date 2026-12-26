@@ -90,14 +90,15 @@ std::unique_ptr<PhysicalOperator> PlanMapper::mapOrderBy(const LogicalOperator* 
     }
     auto orderBySharedState = std::make_shared<SortSharedState>();
     auto printInfo = std::make_unique<OrderByPrintInfo>(keyExpressions, payloadExpressions);
-    auto orderBy = make_unique<OrderBy>(std::move(orderByDataInfo), orderBySharedState,
+    auto spiller = std::make_shared<SortSpiller>(clientContext, orderByDataInfo);
+    auto orderBy = make_unique<OrderBy>(std::move(orderByDataInfo), orderBySharedState, spiller,
         std::move(prevOperator), getOperatorID(), printInfo->copy());
     orderBy->setDescriptor(std::make_unique<ResultSetDescriptor>(inSchema));
     auto dispatcher = std::make_shared<KeyBlockMergeTaskDispatcher>();
-    auto orderByMerge = make_unique<OrderByMerge>(orderBySharedState, std::move(dispatcher),
-        getOperatorID(), printInfo->copy());
+    auto orderByMerge = make_unique<OrderByMerge>(orderBySharedState, spiller,
+        std::move(dispatcher), getOperatorID(), printInfo->copy());
     orderByMerge->addChild(std::move(orderBy));
-    auto scan = std::make_unique<OrderByScan>(outPos, orderBySharedState, getOperatorID(),
+    auto scan = std::make_unique<OrderByScan>(outPos, orderBySharedState, spiller, getOperatorID(),
         printInfo->copy());
     scan->addChild(std::move(orderByMerge));
     return scan;

@@ -85,6 +85,8 @@ public:
     void encodeKeys(const std::vector<common::ValueVector*>& orderByKeys);
 
     inline void clear() { keyBlocks.clear(); }
+    // Has to be called when the payload table has been cleared.
+    void resetForReuse();
 
     static void getEncodingFunction(common::PhysicalTypeID physicalType, encode_function_t& func);
 

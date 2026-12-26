@@ -184,81 +184,13 @@ void KeyBlockMerger::mergeKeyBlocks(KeyBlockMergeMorsel& keyBlockMergeMorsel) co
 // rightTuplePtr.
 bool KeyBlockMerger::compareTuplePtrWithStringCol(uint8_t* leftTuplePtr,
     uint8_t* rightTuplePtr) const {
-    // We can't simply use memcmp to compare tuples if there are string columns.
-    // We should only compare the binary strings starting from the last compared string column
-    // till the next string column.
-    uint64_t lastComparedBytes = 0;
-    for (auto& strKeyColInfo : strKeyColsInfo) {
-        auto result = memcmp(leftTuplePtr + lastComparedBytes, rightTuplePtr + lastComparedBytes,
-            strKeyColInfo.colOffsetInEncodedKeyBlock - lastComparedBytes +
-                strKeyColInfo.getEncodingSize());
-        // If both sides are nulls, we can just continue to check the next string column.
-        auto leftStrColPtr = leftTuplePtr + strKeyColInfo.colOffsetInEncodedKeyBlock;
-        auto rightStrColPtr = rightTuplePtr + strKeyColInfo.colOffsetInEncodedKeyBlock;
-        if (result == 0 && OrderByKeyEncoder::isNullVal(leftStrColPtr, strKeyColInfo.isAscOrder) &&
-            OrderByKeyEncoder::isNullVal(rightStrColPtr, strKeyColInfo.isAscOrder)) {
-            lastComparedBytes =
-                strKeyColInfo.colOffsetInEncodedKeyBlock + strKeyColInfo.getEncodingSize();
-            continue;
-        }
-
-        // If there is a tie, we need to compare the overflow ptr of strings values.
-        if (result == 0) {
-            // We do an optimization here to minimize the number of times that we fetch
-            // strings from factorizedTable. If both left and right strings are short string,
-            // they must equal to each other (since there are no other characters to compare for
-            // them). If one string is long string and the other string is short string, the
-            // long string must be greater than the short string.
-            bool isLeftStrLong =
-                OrderByKeyEncoder::isLongStr(leftStrColPtr, strKeyColInfo.isAscOrder);
-            bool isRightStrLong =
-                OrderByKeyEncoder::isLongStr(rightStrColPtr, strKeyColInfo.isAscOrder);
-            if (!isLeftStrLong && !isRightStrLong) {
-                lastComparedBytes =
-                    strKeyColInfo.colOffsetInEncodedKeyBlock + strKeyColInfo.getEncodingSize();
-                continue;
-            } else if (isLeftStrLong && !isRightStrLong) {
-                return strKeyColInfo.isAscOrder;
-            } else if (!isLeftStrLong && isRightStrLong) {
-                return !strKeyColInfo.isAscOrder;
-            }
-
-            auto leftTupleInfo = leftTuplePtr + numBytesToCompare;
-            auto rightTupleInfo = rightTuplePtr + numBytesToCompare;
-            auto leftBlockIdx = OrderByKeyEncoder::getEncodedFTBlockIdx(leftTupleInfo);
-            auto leftBlockOffset = OrderByKeyEncoder::getEncodedFTBlockOffset(leftTupleInfo);
-            auto rightBlockIdx = OrderByKeyEncoder::getEncodedFTBlockIdx(rightTupleInfo);
-            auto rightBlockOffset = OrderByKeyEncoder::getEncodedFTBlockOffset(rightTupleInfo);
-
-            auto& leftFactorizedTable =
-                factorizedTables[OrderByKeyEncoder::getEncodedFTIdx(leftTupleInfo)];
-            auto& rightFactorizedTable =
-                factorizedTables[OrderByKeyEncoder::getEncodedFTIdx(rightTupleInfo)];
-            auto leftStr = leftFactorizedTable->getData<string_t>(leftBlockIdx, leftBlockOffset,
-                strKeyColInfo.colOffsetInFT);
-            auto rightStr = rightFactorizedTable->getData<string_t>(rightBlockIdx, rightBlockOffset,
-                strKeyColInfo.colOffsetInFT);
-            result = (leftStr == rightStr);
-            if (result) {
-                // If the tie can't be solved, we need to check the next string column.
-                lastComparedBytes =
-                    strKeyColInfo.colOffsetInEncodedKeyBlock + strKeyColInfo.getEncodingSize();
-                continue;
-            }
-            result = leftStr > rightStr;
-            return strKeyColInfo.isAscOrder == result;
-        }
-        return result > 0;
-    }
-    // All string keys (including overflow strings) tied. Compare the remaining bytes after
-    // the last string column (e.g. numeric keys following a STRING key). The encoded bytes
-    // already embed ASC/DESC, so a plain memcmp yields the correct sort order.
-    // If the last string column is also the last key, there is nothing left to compare.
-    if (lastComparedBytes < numBytesToCompare) {
-        return memcmp(leftTuplePtr + lastComparedBytes, rightTuplePtr + lastComparedBytes,
-                   numBytesToCompare - lastComparedBytes) > 0;
-    }
-    return false;
+    return isKeyWithStringsGreater(leftTuplePtr, rightTuplePtr, numBytesToCompare, strKeyColsInfo,
+        [&](const uint8_t* key, const StrKeyColInfo& column) {
+            const auto* tupleInfo = key + numBytesToCompare;
+            return factorizedTables[OrderByKeyEncoder::getEncodedFTIdx(tupleInfo)]
+                ->getData<string_t>(OrderByKeyEncoder::getEncodedFTBlockIdx(tupleInfo),
+                    OrderByKeyEncoder::getEncodedFTBlockOffset(tupleInfo), column.colOffsetInFT);
+        });
 }
 
 void KeyBlockMerger::copyRemainingBlockDataToResult(BlockPtrInfo& blockToCopy,

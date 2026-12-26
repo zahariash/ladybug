@@ -42,6 +42,13 @@ OrderByKeyEncoder::OrderByKeyEncoder(const OrderByDataInfo& orderByDataInfo,
     }
 }
 
+void OrderByKeyEncoder::resetForReuse() {
+    keyBlocks.resize(1);
+    keyBlocks[0]->numTuples = 0;
+    ftBlockIdx = 0;
+    ftBlockOffset = 0;
+}
+
 void OrderByKeyEncoder::encodeKeys(const std::vector<common::ValueVector*>& orderByKeys) {
     uint32_t numEntries = orderByKeys[0]->state->getSelVector().getSelSize();
     uint32_t encodedTuples = 0;

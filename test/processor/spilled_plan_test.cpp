@@ -65,5 +65,11 @@ TEST_F(SpilledPlanTest, HashJoinFreesDiskSpace) {
         1);
 }
 
+TEST_F(SpilledPlanTest, SortFreesDiskSpace) {
+    checkFreesDiskSpace("MATCH (t:T) WITH t.name AS name, t.other AS other, t.id AS id "
+                        "ORDER BY other SKIP 1 WITH name, id WHERE id > 5 RETURN name LIMIT 1;",
+        1);
+}
+
 } // namespace testing
 } // namespace lbug
