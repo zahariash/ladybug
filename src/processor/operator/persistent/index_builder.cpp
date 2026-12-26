@@ -56,17 +56,28 @@ void IndexBuilderGlobalQueues::consume(NodeBatchInsertErrorHandler& errorHandler
     }
 }
 
+void IndexBuilderGlobalQueues::consumeAll(NodeBatchInsertErrorHandler& errorHandler) {
+    auto& pkIndex = nodeTable->getPKIndex()->cast<PrimaryKeyIndex>();
+    for (auto index = 0u; index < NUM_HASH_INDEXES; index++) {
+        consumeIndex(index, pkIndex.lockTypedIndex(index), errorHandler);
+    }
+}
+
 void IndexBuilderGlobalQueues::maybeConsumeIndex(size_t index,
     NodeBatchInsertErrorHandler& errorHandler) {
     auto& pkIndex = nodeTable->getPKIndex()->cast<PrimaryKeyIndex>();
     if (!pkIndex.tryLockTypedIndex(index)) {
         return;
     }
+    consumeIndex(index, pkIndex.adoptLockOfTypedIndex(index), errorHandler);
+}
 
+void IndexBuilderGlobalQueues::consumeIndex(size_t index, std::unique_lock<std::shared_mutex> lck,
+    NodeBatchInsertErrorHandler& errorHandler) {
+    auto& pkIndex = nodeTable->getPKIndex()->cast<PrimaryKeyIndex>();
     std::visit(
         [&](auto&& queues) {
             using T = std::decay_t<decltype(queues.type)>;
-            auto lck = pkIndex.adoptLockOfTypedIndex(index);
             IndexBufferWithWarningData<T> bufferWithWarningData;
             while (true) {
                 // Pop under the exclusive lock: MPSCQueue has a single consumer, and this
@@ -228,7 +239,9 @@ void IndexBuilder::finalize(ExecutionContext* /*context*/,
     // Flush anything added by last node group.
     localBuffers.flush(errorHandler);
 
-    sharedState->consume(errorHandler);
+    // This is the last pass over the queues. The sub-index locks belong to the table, so another
+    // COPY into it can hold them; a key skipped for that would be committed without an index entry.
+    sharedState->consumeAll(errorHandler);
 }
 
 bool IndexBuilder::checkNonNullConstraint(const ColumnChunkData& chunk,

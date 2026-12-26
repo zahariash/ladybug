@@ -129,6 +129,7 @@ public:
     std::unique_lock<std::shared_mutex> adoptLock() {
         return std::unique_lock{mtx, std::adopt_lock};
     }
+    std::unique_lock<std::shared_mutex> lock() { return std::unique_lock{mtx}; }
 
 private:
     // When the storage type is string, allow the key type to be string_view with a custom hash

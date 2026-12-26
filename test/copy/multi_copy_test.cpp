@@ -1,13 +1,21 @@
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <random>
+#include <thread>
 
 #include "../include/test_helper/test_helper.h"
+#include "catalog/catalog.h"
 #include "common/file_system/local_file_system.h"
 #include "common/system_config.h"
 #include "graph_test/private_graph_test.h"
+#include "storage/index/hash_index.h"
+#include "storage/index/hash_index_utils.h"
+#include "storage/storage_manager.h"
+#include "storage/table/node_table.h"
+#include "transaction/transaction.h"
 #include <format>
 
 namespace lbug {
@@ -159,6 +167,35 @@ TEST_F(MultiCopyTest, MultipleNodeGroups) {
     copy(common::StorageConfig::NODE_GROUP_SIZE * 3);
     validate();
 }
+
+#ifndef __SINGLE_THREADED__
+// The locks of the key index belong to the table, so another COPY into it can hold one of them when
+// this COPY makes its last pass over its queued keys. The test thread stands in for that COPY.
+TEST_F(MultiCopyTest, KeyOfLockedSubIndexIsIndexed) {
+    constexpr int32_t key = 5;
+    const auto filePath = generateFile(10);
+    auto* entry = database->getCatalog()->getTableCatalogEntry(
+        &transaction::DUMMY_CHECKPOINT_TRANSACTION, "Test");
+    auto& table =
+        getStorageManager(*database)->getTable(entry->getTableID())->cast<storage::NodeTable>();
+    auto& pkIndex = table.getPKIndex()->cast<storage::PrimaryKeyIndex>();
+    auto lock = pkIndex.lockTypedIndex(storage::HashIndexUtils::getHashIndexPosition(key));
+    std::unique_ptr<main::QueryResult> copyResult;
+    std::thread copyThread{
+        [&] { copyResult = conn->query(std::format("COPY Test FROM '{}'", filePath)); }};
+    // The COPY appends its rows right before the last pass.
+    for (auto i = 0; i < 10000 && table.getNumTotalRows(nullptr /* transaction */) < 10; i++) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    lock.unlock();
+    copyThread.join();
+    ASSERT_TRUE(copyResult->isSuccess()) << copyResult->toString();
+    auto result = conn->query(std::format("MATCH (t:Test {{id: {}}}) RETURN COUNT(*)", key));
+    ASSERT_TRUE(result->isSuccess()) << result->toString();
+    EXPECT_EQ(result->getNext()->getValue(0)->getValue<int64_t>(), 1);
+}
+#endif
 
 } // namespace testing
 } // namespace lbug

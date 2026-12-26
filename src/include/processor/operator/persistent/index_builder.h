@@ -1,6 +1,8 @@
 #pragma once
 
 #include <array>
+#include <mutex>
+#include <shared_mutex>
 #include <variant>
 
 #include "common/copy_constructors.h"
@@ -56,12 +58,20 @@ public:
         maybeConsumeIndex(index, errorHandler);
     }
 
+    // Skips the sub-indexes that another thread has locked, so their keys can stay queued.
     void consume(NodeBatchInsertErrorHandler& errorHandler);
+    // Waits for each sub-index and leaves no key queued. No thread that holds a sub-index lock
+    // takes a lock of the task system, so waiting inside finalize() cannot deadlock. REQUIRES: no
+    // thread of this COPY inserts any more.
+    void consumeAll(NodeBatchInsertErrorHandler& errorHandler);
 
     common::PhysicalTypeID pkTypeID() const;
 
 private:
     void maybeConsumeIndex(size_t index, NodeBatchInsertErrorHandler& errorHandler);
+    // REQUIRES: lck holds the lock of this sub-index.
+    void consumeIndex(size_t index, std::unique_lock<std::shared_mutex> lck,
+        NodeBatchInsertErrorHandler& errorHandler);
 
     storage::NodeTable* nodeTable;
 
@@ -157,6 +167,9 @@ public:
         : globalQueues{transaction, nodeTable}, nodeTable(nodeTable) {}
     void consume(NodeBatchInsertErrorHandler& errorHandler) {
         return globalQueues.consume(errorHandler);
+    }
+    void consumeAll(NodeBatchInsertErrorHandler& errorHandler) {
+        globalQueues.consumeAll(errorHandler);
     }
 
     void addProducer() { producers.fetch_add(1, std::memory_order_relaxed); }
