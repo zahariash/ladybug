@@ -19,6 +19,8 @@ void HashJoinProbe::initLocalStateInternal(ResultSet* resultSet, ExecutionContex
     // Clear member vectors so re-execution on a reused operator starts clean.
     keyVectors.clear();
     vectorsToReadInto.clear();
+    isPrepared = false;
+    spilledProbe.reset();
     probeState = std::make_unique<ProbeState>();
     for (auto& keyDataPos : probeDataInfo.keysDataPos) {
         keyVectors.push_back(resultSet->getValueVector(keyDataPos).get());
@@ -45,20 +47,45 @@ void HashJoinProbe::initLocalStateInternal(ResultSet* resultSet, ExecutionContex
     }
 }
 
+void HashJoinProbe::finalizeInternal(ExecutionContext* /*context*/) {
+    if (auto* spiller = sharedState->getSpiller()) {
+        spiller->close();
+    }
+}
+
+bool HashJoinProbe::prepareProbe(ExecutionContext* context) {
+    isPrepared = true;
+    auto* spiller = sharedState->getSpiller();
+    if (!spiller) {
+        return true;
+    }
+    if (!spiller->prepareProbe(*sharedState->getHashTable())) {
+        return false;
+    }
+    if (spiller->isSpilled()) {
+        spilledProbe = std::make_unique<SpilledProbe>(*spiller, probeDataInfo.spilledProbeInfo,
+            keyVectors, *resultSet, *sharedState->getHashTable(),
+            *storage::MemoryManager::Get(*context->clientContext));
+    }
+    return true;
+}
+
 bool HashJoinProbe::getMatchedTuplesForFlatKey(ExecutionContext* context) {
     if (probeState->nextMatchedTupleIdx < probeState->matchedSelVector.getSelSize()) {
         // Not all matched tuples have been shipped. Continue shipping.
         return true;
     }
     if (probeState->probedTuples[0] == nullptr) { // No more matched tuples on the chain.
-        if (!children[0]->getNextTuple(context)) {
-            return false;
-        }
-        sharedState->getHashTable()->probe(keyVectors, *hashVector, hashSelVec, tmpHashVector.get(),
+        do {
+            if (!getNextProbeTuples(context)) {
+                return false;
+            }
+        } while (spilledProbe && !spilledProbe->keepLoadedTuples());
+        getHashTable().probe(keyVectors, *hashVector, hashSelVec, tmpHashVector.get(),
             probeState->probedTuples.get());
     }
-    auto numMatchedTuples = sharedState->getHashTable()->matchFlatKeys(keyVectors,
-        probeState->probedTuples.get(), probeState->matchedTuples.get());
+    auto numMatchedTuples = getHashTable().matchFlatKeys(keyVectors, probeState->probedTuples.get(),
+        probeState->matchedTuples.get());
     probeState->matchedSelVector.setSelSize(numMatchedTuples);
     probeState->nextMatchedTupleIdx = 0;
     return true;
@@ -67,11 +94,13 @@ bool HashJoinProbe::getMatchedTuplesForFlatKey(ExecutionContext* context) {
 bool HashJoinProbe::getMatchedTuplesForUnFlatKey(ExecutionContext* context) {
     DASSERT(keyVectors.size() == 1);
     auto keyVector = keyVectors[0];
-    restoreSelVector(*keyVector->state);
-    if (!children[0]->getNextTuple(context)) {
-        return false;
-    }
-    saveSelVector(*keyVector->state);
+    do {
+        restoreSelVector(*keyVector->state);
+        if (!getNextProbeTuples(context)) {
+            return false;
+        }
+        saveSelVector(*keyVector->state);
+    } while (spilledProbe && !spilledProbe->keepLoadedTuples());
     auto& keySelVector = keyVector->state->getSelVectorUnsafe();
     // Probing drops NULL keys from the selection, but a mark join outputs every probe row. A NULL
     // key only means no match.
@@ -79,11 +108,10 @@ bool HashJoinProbe::getMatchedTuplesForUnFlatKey(ExecutionContext* context) {
     if (keepAllRows) {
         JoinHashTable::copySelVector(keySelVector, markInputSelVector);
     }
-    sharedState->getHashTable()->probe(keyVectors, *hashVector, hashSelVec, tmpHashVector.get(),
+    getHashTable().probe(keyVectors, *hashVector, hashSelVec, tmpHashVector.get(),
         probeState->probedTuples.get());
-    auto numMatchedTuples =
-        sharedState->getHashTable()->matchUnFlatKey(keyVector, probeState->probedTuples.get(),
-            probeState->matchedTuples.get(), probeState->matchedSelVector);
+    auto numMatchedTuples = getHashTable().matchUnFlatKey(keyVector, probeState->probedTuples.get(),
+        probeState->matchedTuples.get(), probeState->matchedSelVector);
     if (keepAllRows) {
         JoinHashTable::copySelVector(markInputSelVector, keySelVector);
     }
@@ -97,8 +125,8 @@ uint64_t HashJoinProbe::getInnerJoinResultForFlatKey() {
         return 0;
     }
     auto numTuplesToRead = 1;
-    sharedState->getHashTable()->lookup(vectorsToReadInto, columnIdxsToReadFrom,
-        probeState->matchedTuples.get(), probeState->nextMatchedTupleIdx, numTuplesToRead);
+    getHashTable().lookup(vectorsToReadInto, columnIdxsToReadFrom, probeState->matchedTuples.get(),
+        probeState->nextMatchedTupleIdx, numTuplesToRead);
     probeState->nextMatchedTupleIdx += numTuplesToRead;
     return numTuplesToRead;
 }
@@ -117,8 +145,8 @@ uint64_t HashJoinProbe::getInnerJoinResultForUnFlatKey() {
         }
         keySelVector.setToFiltered(numTuplesToRead);
     }
-    sharedState->getHashTable()->lookup(vectorsToReadInto, columnIdxsToReadFrom,
-        probeState->matchedTuples.get(), probeState->nextMatchedTupleIdx, numTuplesToRead);
+    getHashTable().lookup(vectorsToReadInto, columnIdxsToReadFrom, probeState->matchedTuples.get(),
+        probeState->nextMatchedTupleIdx, numTuplesToRead);
     probeState->nextMatchedTupleIdx += numTuplesToRead;
     return numTuplesToRead;
 }
@@ -197,6 +225,12 @@ uint64_t HashJoinProbe::getJoinResult() {
 // (all flat data chunks from the build side are merged into one) and buildSideVectorPtrs (each
 // VectorPtr corresponds to one unFlat build side data chunk that is appended to the resultSet).
 bool HashJoinProbe::getNextTuplesInternal(ExecutionContext* context) {
+    if (!isPrepared && !prepareProbe(context)) {
+        return false;
+    }
+    if (spilledProbe) {
+        spilledProbe->rememberSelVectors();
+    }
     uint64_t numPopulatedTuples = 0;
     do {
         if (!getMatchedTuples(context)) {

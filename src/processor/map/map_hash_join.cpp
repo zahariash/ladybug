@@ -1,4 +1,5 @@
 #include "binder/expression/expression_util.h"
+#include "common/vector/row_overflow.h"
 #include "planner/operator/logical_hash_join.h"
 #include "processor/operator/hash_join/hash_join_build.h"
 #include "processor/operator/hash_join/hash_join_probe.h"
@@ -59,6 +60,86 @@ HashJoinBuildInfo PlanMapper::createHashBuildInfo(const Schema& buildSideSchema,
         std::move(tableSchema));
 }
 
+static HashJoinSpiller::Table createTableToSpill(FactorizedTableSchema schema,
+    const std::vector<LogicalType>& columnTypes, ft_col_idx_t hashColumnIdx) {
+    HashJoinSpiller::Table table;
+    for (auto i = 0u; i < columnTypes.size(); i++) {
+        schema.setMayContainsNullsToTrue(i);
+    }
+    SpilledTuples::addOverflowColumns(schema, columnTypes, table.overflowColumns);
+    table.hashOffset = schema.getColOffset(hashColumnIdx);
+    table.schema = std::move(schema);
+    return table;
+}
+
+static expression_vector getProbeExpressions(const Schema& probeSchema,
+    const expression_vector& keys) {
+    auto expressions = probeSchema.getExpressionsInScope();
+    const auto missingKeys = ExpressionUtil::excludeExpressions(keys, expressions);
+    expressions.insert(expressions.end(), missingKeys.begin(), missingKeys.end());
+    return expressions;
+}
+
+static SpilledProbeInfo createSpilledProbeInfo(const Schema& probeSchema,
+    const expression_vector& expressions, const Expression& key) {
+    SpilledProbeInfo info;
+    info.keyGroupPos = probeSchema.getGroupPos(key);
+    std::unordered_set<f_group_pos> groups;
+    for (const auto& expression : expressions) {
+        const auto pos = DataPos(probeSchema.getExpressionPos(*expression));
+        info.columnsPos.push_back(pos);
+        if (groups.insert(pos.dataChunkPos).second) {
+            info.groups.push_back(
+                {pos.dataChunkPos, probeSchema.getGroup(pos.dataChunkPos)->isFlat()});
+        }
+    }
+    return info;
+}
+
+static HashJoinSpiller::Table createProbeTableToSpill(const Schema& probeSchema,
+    const expression_vector& expressions, const SpilledProbeInfo& info) {
+    FactorizedTableSchema schema;
+    for (auto i = 0u; i < expressions.size(); i++) {
+        const auto groupPos = info.columnsPos[i].dataChunkPos;
+        const auto isFlat =
+            groupPos == info.keyGroupPos || probeSchema.getGroup(groupPos)->isFlat();
+        schema.appendColumn(ColumnSchema(!isFlat, groupPos,
+            isFlat ? LogicalTypeUtils::getRowLayoutSize(expressions[i]->getDataType()) :
+                     static_cast<uint32_t>(sizeof(overflow_value_t))));
+    }
+    // The multiplicity and the hash.
+    for (const auto& type : {LogicalType::INT64(), LogicalType::HASH()}) {
+        schema.appendColumn(ColumnSchema(false /* isUnFlat */, INVALID_DATA_CHUNK_POS,
+            LogicalTypeUtils::getRowLayoutSize(type)));
+    }
+    const auto hashColumnIdx = schema.getNumColumns() - 1;
+    return createTableToSpill(std::move(schema), ExpressionUtil::getDataTypes(expressions),
+        hashColumnIdx);
+}
+
+static std::unique_ptr<HashJoinSpiller> createSpiller(main::ClientContext* context,
+    const Schema& probeSchema, const expression_vector& probeKeys,
+    const expression_vector& buildKeys, const expression_vector& payloads,
+    const FactorizedTableSchema& buildTableSchema, SpilledProbeInfo& spilledProbeInfo) {
+    const auto probeExpressions = getProbeExpressions(probeSchema, probeKeys);
+    auto buildExpressions = buildKeys;
+    buildExpressions.insert(buildExpressions.end(), payloads.begin(), payloads.end());
+    const auto isSupported = [](const auto& expression) {
+        return RowOverflow::isSupported(expression->getDataType());
+    };
+    if (!std::ranges::all_of(probeExpressions, isSupported) ||
+        !std::ranges::all_of(buildExpressions, isSupported)) {
+        return std::make_unique<HashJoinSpiller>(context, HashJoinSpiller::Table{},
+            HashJoinSpiller::Table{}, false /* isSpillable */);
+    }
+    spilledProbeInfo = createSpilledProbeInfo(probeSchema, probeExpressions, *probeKeys[0]);
+    return std::make_unique<HashJoinSpiller>(context,
+        createTableToSpill(buildTableSchema.copy(), ExpressionUtil::getDataTypes(buildExpressions),
+            buildExpressions.size() /* hashColumnIdx */),
+        createProbeTableToSpill(probeSchema, probeExpressions, spilledProbeInfo),
+        true /* isSpillable */);
+}
+
 std::unique_ptr<PhysicalOperator> PlanMapper::mapHashJoin(const LogicalOperator* logicalOperator) {
     auto hashJoin = logicalOperator->constPtrCast<LogicalHashJoin>();
     auto outSchema = hashJoin->getSchema();
@@ -102,7 +183,11 @@ std::unique_ptr<PhysicalOperator> PlanMapper::mapHashJoin(const LogicalOperator*
     auto globalHashTable = std::make_unique<JoinHashTable>(
         *storage::MemoryManager::Get(*clientContext), LogicalType::copy(buildKeyTypes),
         buildInfo.tableSchema.copy(), hashJoin->getMatchNullKeys());
-    auto sharedState = std::make_shared<HashJoinSharedState>(std::move(globalHashTable));
+    SpilledProbeInfo spilledProbeInfo;
+    auto spiller = createSpiller(clientContext, *hashJoin->getChild(0)->getSchema(), probeKeys,
+        buildKeys, payloads, buildInfo.tableSchema, spilledProbeInfo);
+    auto sharedState =
+        std::make_shared<HashJoinSharedState>(std::move(globalHashTable), std::move(spiller));
     auto buildPrintInfo = std::make_unique<HashJoinBuildPrintInfo>(buildKeys, payloads);
     auto hashJoinBuild = std::make_unique<HashJoinBuild>(PhysicalOperatorType::HASH_JOIN_BUILD,
         sharedState, std::move(buildInfo), std::move(buildSidePrevOperator), getOperatorID(),
@@ -118,6 +203,7 @@ std::unique_ptr<PhysicalOperator> PlanMapper::mapHashJoin(const LogicalOperator*
         probePayloadsOutPos.emplace_back(outSchema->getExpressionPos(*payload));
     }
     ProbeDataInfo probeDataInfo(probeKeysDataPos, probePayloadsOutPos);
+    probeDataInfo.spilledProbeInfo = spilledProbeInfo;
     if (hashJoin->hasMark()) {
         auto mark = hashJoin->getMark();
         auto markOutputPos = DataPos(outSchema->getExpressionPos(*mark));

@@ -1,0 +1,195 @@
+-DATASET CSV empty
+-BUFFER_POOL_SIZE 83886080
+-SKIP_IN_MEM
+--
+
+# Build sides that do not fit in the buffer pool.
+-DEFINE_STATEMENT_BLOCK LOAD [
+-STATEMENT CREATE NODE TABLE P(id INT64 PRIMARY KEY, v INT64, n INT64, m INT64, g INT64, name STRING, other STRING, tags STRING[]);
+---- ok
+-STATEMENT CREATE REL TABLE K(FROM P TO P, w INT64);
+---- ok
+-STATEMENT COPY P FROM (UNWIND range(0, 74999) AS i RETURN i, (i * 7919) % 990000, CASE WHEN i % 4 = 0 THEN NULL ELSE (i * 31) % 900000 END, i % 100, i % 300000, CASE WHEN i % 7 = 0 THEN 'n' + string(i) ELSE 'a longer name with number ' + string(i) END, CASE WHEN i % 5 = 0 THEN NULL ELSE 'a longer name with number ' + string((i * 13) % 1080000) END, ['tag ' + string(i % 1000), 'a much longer tag with ' + string(i)]);
+---- ok
+-STATEMENT COPY P FROM (UNWIND range(75000, 149999) AS i RETURN i, (i * 7919) % 990000, CASE WHEN i % 4 = 0 THEN NULL ELSE (i * 31) % 900000 END, i % 100, i % 300000, CASE WHEN i % 7 = 0 THEN 'n' + string(i) ELSE 'a longer name with number ' + string(i) END, CASE WHEN i % 5 = 0 THEN NULL ELSE 'a longer name with number ' + string((i * 13) % 1080000) END, ['tag ' + string(i % 1000), 'a much longer tag with ' + string(i)]);
+---- ok
+-STATEMENT COPY P FROM (UNWIND range(150000, 224999) AS i RETURN i, (i * 7919) % 990000, CASE WHEN i % 4 = 0 THEN NULL ELSE (i * 31) % 900000 END, i % 100, i % 300000, CASE WHEN i % 7 = 0 THEN 'n' + string(i) ELSE 'a longer name with number ' + string(i) END, CASE WHEN i % 5 = 0 THEN NULL ELSE 'a longer name with number ' + string((i * 13) % 1080000) END, ['tag ' + string(i % 1000), 'a much longer tag with ' + string(i)]);
+---- ok
+-STATEMENT COPY P FROM (UNWIND range(225000, 299999) AS i RETURN i, (i * 7919) % 990000, CASE WHEN i % 4 = 0 THEN NULL ELSE (i * 31) % 900000 END, i % 100, i % 300000, CASE WHEN i % 7 = 0 THEN 'n' + string(i) ELSE 'a longer name with number ' + string(i) END, CASE WHEN i % 5 = 0 THEN NULL ELSE 'a longer name with number ' + string((i * 13) % 1080000) END, ['tag ' + string(i % 1000), 'a much longer tag with ' + string(i)]);
+---- ok
+-STATEMENT COPY P FROM (UNWIND range(300000, 374999) AS i RETURN i, (i * 7919) % 990000, CASE WHEN i % 4 = 0 THEN NULL ELSE (i * 31) % 900000 END, i % 100, i % 300000, CASE WHEN i % 7 = 0 THEN 'n' + string(i) ELSE 'a longer name with number ' + string(i) END, CASE WHEN i % 5 = 0 THEN NULL ELSE 'a longer name with number ' + string((i * 13) % 1080000) END, ['tag ' + string(i % 1000), 'a much longer tag with ' + string(i)]);
+---- ok
+-STATEMENT COPY P FROM (UNWIND range(375000, 449999) AS i RETURN i, (i * 7919) % 990000, CASE WHEN i % 4 = 0 THEN NULL ELSE (i * 31) % 900000 END, i % 100, i % 300000, CASE WHEN i % 7 = 0 THEN 'n' + string(i) ELSE 'a longer name with number ' + string(i) END, CASE WHEN i % 5 = 0 THEN NULL ELSE 'a longer name with number ' + string((i * 13) % 1080000) END, ['tag ' + string(i % 1000), 'a much longer tag with ' + string(i)]);
+---- ok
+-STATEMENT COPY P FROM (UNWIND range(450000, 524999) AS i RETURN i, (i * 7919) % 990000, CASE WHEN i % 4 = 0 THEN NULL ELSE (i * 31) % 900000 END, i % 100, i % 300000, CASE WHEN i % 7 = 0 THEN 'n' + string(i) ELSE 'a longer name with number ' + string(i) END, CASE WHEN i % 5 = 0 THEN NULL ELSE 'a longer name with number ' + string((i * 13) % 1080000) END, ['tag ' + string(i % 1000), 'a much longer tag with ' + string(i)]);
+---- ok
+-STATEMENT COPY P FROM (UNWIND range(525000, 599999) AS i RETURN i, (i * 7919) % 990000, CASE WHEN i % 4 = 0 THEN NULL ELSE (i * 31) % 900000 END, i % 100, i % 300000, CASE WHEN i % 7 = 0 THEN 'n' + string(i) ELSE 'a longer name with number ' + string(i) END, CASE WHEN i % 5 = 0 THEN NULL ELSE 'a longer name with number ' + string((i * 13) % 1080000) END, ['tag ' + string(i % 1000), 'a much longer tag with ' + string(i)]);
+---- ok
+-STATEMENT COPY P FROM (UNWIND range(600000, 674999) AS i RETURN i, (i * 7919) % 990000, CASE WHEN i % 4 = 0 THEN NULL ELSE (i * 31) % 900000 END, i % 100, i % 300000, CASE WHEN i % 7 = 0 THEN 'n' + string(i) ELSE 'a longer name with number ' + string(i) END, CASE WHEN i % 5 = 0 THEN NULL ELSE 'a longer name with number ' + string((i * 13) % 1080000) END, ['tag ' + string(i % 1000), 'a much longer tag with ' + string(i)]);
+---- ok
+-STATEMENT COPY P FROM (UNWIND range(675000, 749999) AS i RETURN i, (i * 7919) % 990000, CASE WHEN i % 4 = 0 THEN NULL ELSE (i * 31) % 900000 END, i % 100, i % 300000, CASE WHEN i % 7 = 0 THEN 'n' + string(i) ELSE 'a longer name with number ' + string(i) END, CASE WHEN i % 5 = 0 THEN NULL ELSE 'a longer name with number ' + string((i * 13) % 1080000) END, ['tag ' + string(i % 1000), 'a much longer tag with ' + string(i)]);
+---- ok
+-STATEMENT COPY P FROM (UNWIND range(750000, 824999) AS i RETURN i, (i * 7919) % 990000, CASE WHEN i % 4 = 0 THEN NULL ELSE (i * 31) % 900000 END, i % 100, i % 300000, CASE WHEN i % 7 = 0 THEN 'n' + string(i) ELSE 'a longer name with number ' + string(i) END, CASE WHEN i % 5 = 0 THEN NULL ELSE 'a longer name with number ' + string((i * 13) % 1080000) END, ['tag ' + string(i % 1000), 'a much longer tag with ' + string(i)]);
+---- ok
+-STATEMENT COPY P FROM (UNWIND range(825000, 899999) AS i RETURN i, (i * 7919) % 990000, CASE WHEN i % 4 = 0 THEN NULL ELSE (i * 31) % 900000 END, i % 100, i % 300000, CASE WHEN i % 7 = 0 THEN 'n' + string(i) ELSE 'a longer name with number ' + string(i) END, CASE WHEN i % 5 = 0 THEN NULL ELSE 'a longer name with number ' + string((i * 13) % 1080000) END, ['tag ' + string(i % 1000), 'a much longer tag with ' + string(i)]);
+---- ok
+-STATEMENT COPY K FROM (UNWIND range(0, 299999) AS i RETURN (i * 17) % 900000, (i * 7919 + i / 1000) % 900000, i % 11);
+---- ok
+-STATEMENT COPY K FROM (UNWIND range(300000, 599999) AS i RETURN (i * 17) % 900000, (i * 7919 + i / 1000) % 900000, i % 11);
+---- ok
+-STATEMENT COPY K FROM (UNWIND range(600000, 899999) AS i RETURN (i * 17) % 900000, (i * 7919 + i / 1000) % 900000, i % 11);
+---- ok
+-STATEMENT COPY K FROM (UNWIND range(900000, 1199999) AS i RETURN (i * 17) % 900000, (i * 7919 + i / 1000) % 900000, i % 11);
+---- ok
+-STATEMENT COPY K FROM (UNWIND range(1200000, 1499999) AS i RETURN (i * 17) % 900000, (i * 7919 + i / 1000) % 900000, i % 11);
+---- ok
+-STATEMENT COPY K FROM (UNWIND range(1500000, 1799999) AS i RETURN (i * 17) % 900000, (i * 7919 + i / 1000) % 900000, i % 11);
+---- ok
+]
+
+-CASE JoinsOnValues
+-INSERT_STATEMENT_BLOCK LOAD
+-LOG Integer
+-STATEMENT MATCH (a:P), (b:P) WHERE a.v = b.id RETURN count(*), sum(a.id), sum(b.v), sum(size(b.name));
+---- 1
+818175|368177103460|404984551060|23158450
+-LOG LongStrings
+-STATEMENT MATCH (a:P), (b:P) WHERE a.other = b.name RETURN count(*), sum(a.id), sum(b.id);
+---- 1
+522199|234989398681|234989742853
+-LOG SeveralKeys
+-STATEMENT MATCH (a:P), (b:P) WHERE a.v = b.id AND a.m = b.m RETURN count(*), sum(a.id), sum(b.v), min(b.name), max(b.name);
+---- 1
+16200|7305705000|8018505000|a longer name with number 100|n99750
+-LOG SeveralMatches
+-STATEMENT MATCH (a:P), (b:P) WHERE a.id = b.g RETURN count(*), sum(a.id), sum(b.id), sum(size(a.name)), sum(size(b.name));
+---- 1
+900000|134999550000|404999550000|25252320|25474590
+-LOG Lists
+-STATEMENT MATCH (a:P), (b:P) WHERE a.v = b.id RETURN count(*), sum(size(a.tags)), sum(size(b.tags[1])), sum(size(a.tags[2])), max(b.tags[1]);
+---- 1
+818175|1636350|5637150|23626067|tag 999
+-LOG Nodes
+-STATEMENT MATCH (a:P), (b:P) WHERE a.v = b.id WITH a, b RETURN count(*), sum(a.id + b.id), sum(size(b.name) + size(a.name));
+---- 1
+818175|736353763200|46316942
+-LOG TwoJoins
+-STATEMENT MATCH (a:P), (b:P), (c:P) WHERE a.v = b.id AND b.v = c.id RETURN count(*), sum(a.id), sum(b.id), sum(size(c.name));
+---- 1
+744143|334943396657|334760176783|21063301
+
+-CASE JoinsThatKeepUnmatchedTuples
+-INSERT_STATEMENT_BLOCK LOAD
+-LOG Optional
+-STATEMENT MATCH (a:P) OPTIONAL MATCH (b:P) WHERE b.id = a.n RETURN count(*), count(b.id), count(a.n), sum(a.id), sum(b.id), sum(size(b.name));
+---- 1
+900000|675000|675000|404999550000|303750000000|19105943
+-LOG Exists
+-STATEMENT MATCH (a:P) WHERE EXISTS { MATCH (b:P) WHERE b.name = a.name AND b.tags = a.tags AND b.m < 90 } RETURN count(*), sum(a.id), sum(size(a.name));
+---- 1
+810000|364495545000|22927150
+-LOG NotExistsWithNullKeys
+-STATEMENT MATCH (a:P) WHERE NOT EXISTS { MATCH (b:P) WHERE b.other = a.other AND b.tags = a.tags } RETURN count(*), sum(a.id), count(a.other);
+---- 1
+180000|80999550000|0
+-LOG Count
+-STATEMENT MATCH (a:P) RETURN count(*), sum(COUNT { MATCH (b:P) WHERE b.v = a.id }), sum(size(a.name));
+---- 1
+900000|818175|25474590
+
+-CASE JoinsOnNodes
+-INSERT_STATEMENT_BLOCK LOAD
+-LOG Properties
+-STATEMENT MATCH (a:P)-[:K]->(b:P) RETURN count(*), sum(a.id), sum(b.id), sum(size(a.name)), sum(size(b.name)), sum(size(b.tags[2]));
+---- 1
+1800000|809999100000|810000000000|50949180|50949166|51977791
+-LOG OptionalNeighbours
+-STATEMENT MATCH (a:P) WHERE a.m < 20 OPTIONAL MATCH (a)-[:K]->(b:P) RETURN count(*), count(b.id), sum(a.id), sum(b.id), sum(size(b.name));
+---- 1
+360000|360000|161985420000|161997660000|10190073
+-LOG RelationshipProperties
+-STATEMENT MATCH (a:P)-[r:K]->(b:P) WHERE r.w % 2 = 0 RETURN count(*), sum(r.w), sum(size(a.name)), sum(size(b.name));
+---- 1
+981818|4909082|27790439|27790599
+-LOG TuplesWithMultiplicity
+-STATEMENT MATCH (a:P)-[:K]->(b:P), (c:P) WHERE c.v = b.id RETURN count(*), sum(size(c.name)), sum(b.id);
+---- 1
+1635563|46298700|735997592074
+-LOG Star
+-STATEMENT MATCH (a:P)<-[:K]-(b:P)-[:K]->(c:P) RETURN count(*), sum(size(a.name)), sum(b.id), sum(size(c.name));
+---- 1
+3600000|101898332|1619998200000|101898332
+
+-CASE JoinsOnNeighbourLists
+-STATEMENT CREATE NODE TABLE N(id INT64 PRIMARY KEY, v INT64);
+---- ok
+-STATEMENT CREATE NODE TABLE Hub(id INT64 PRIMARY KEY);
+---- ok
+-STATEMENT CREATE NODE TABLE Leaf(id INT64 PRIMARY KEY, v INT64);
+---- ok
+-STATEMENT CREATE REL TABLE E(FROM N TO N);
+---- ok
+-STATEMENT CREATE REL TABLE ToLeaf(FROM Hub TO Leaf);
+---- ok
+-STATEMENT CREATE REL TABLE ToN(FROM Hub TO N);
+---- ok
+-STATEMENT COPY N FROM (UNWIND range(0, 199999) AS i RETURN i, (i * 7919) % 990000);
+---- ok
+-STATEMENT COPY N FROM (UNWIND range(200000, 399999) AS i RETURN i, (i * 7919) % 990000);
+---- ok
+-STATEMENT COPY N FROM (UNWIND range(400000, 599999) AS i RETURN i, (i * 7919) % 990000);
+---- ok
+-STATEMENT COPY N FROM (UNWIND range(600000, 799999) AS i RETURN i, (i * 7919) % 990000);
+---- ok
+-STATEMENT COPY N FROM (UNWIND range(800000, 999999) AS i RETURN i, (i * 7919) % 990000);
+---- ok
+-STATEMENT COPY N FROM (UNWIND range(1000000, 1199999) AS i RETURN i, (i * 7919) % 990000);
+---- ok
+-STATEMENT COPY N FROM (UNWIND range(1200000, 1399999) AS i RETURN i, (i * 7919) % 990000);
+---- ok
+-STATEMENT COPY N FROM (UNWIND range(1400000, 1599999) AS i RETURN i, (i * 7919) % 990000);
+---- ok
+-STATEMENT COPY E FROM (UNWIND range(0, 399999) AS i RETURN i / 2, (i * 7919 + i / 1000) % 1600000);
+---- ok
+-STATEMENT COPY E FROM (UNWIND range(400000, 799999) AS i RETURN i / 2, (i * 7919 + i / 1000) % 1600000);
+---- ok
+-STATEMENT COPY E FROM (UNWIND range(800000, 1199999) AS i RETURN i / 2, (i * 7919 + i / 1000) % 1600000);
+---- ok
+-STATEMENT COPY E FROM (UNWIND range(1200000, 1599999) AS i RETURN i / 2, (i * 7919 + i / 1000) % 1600000);
+---- ok
+-STATEMENT COPY Hub FROM (UNWIND range(0, 999) AS i RETURN i);
+---- ok
+-STATEMENT COPY Leaf FROM (UNWIND range(0, 39999) AS i RETURN i, i % 10);
+---- ok
+-STATEMENT COPY ToLeaf FROM (UNWIND range(0, 39999) AS i RETURN i % 1000, i);
+---- ok
+-STATEMENT COPY ToN FROM (UNWIND range(0, 399999) AS i RETURN i % 1000, i);
+---- ok
+-STATEMENT COPY ToN FROM (UNWIND range(400000, 799999) AS i RETURN i % 1000, i);
+---- ok
+-STATEMENT COPY ToN FROM (UNWIND range(800000, 1199999) AS i RETURN i % 1000, i);
+---- ok
+-LOG ListsSharedByManyTuples
+-STATEMENT MATCH (l:Leaf)<-[:ToLeaf]-(h:Hub)-[:ToN]->(m:N) RETURN count(*), sum(l.v), sum(m.v);
+---- 1
+48000000|216000000|23759836800000
+-LOG PackedExtend
+-STATEMENT CALL enable_packed_path_extend=true;
+---- ok
+-STATEMENT MATCH (a:N)-[:E]->(b:N) WHERE (a.v + b.v) % 10 = 0 WITH a.id AS i, count(*) AS c RETURN count(*), sum(c), sum(i);
+---- 1
+160000|160000|63999920000
+
+-CASE JoinsAreNotSpilledWhenDisabled
+-INSERT_STATEMENT_BLOCK LOAD
+-STATEMENT CALL spill_to_disk=false;
+---- ok
+-STATEMENT MATCH (a:P), (b:P) WHERE a.v = b.id RETURN count(*), sum(size(a.tags)), sum(size(b.tags[1])), sum(size(a.tags[2])), max(b.tags[1]);
+---- error
+Buffer manager exception: Unable to allocate memory! The buffer pool is full and no memory could be freed!
+-LOG BuildSideWithOneTuple
+-STATEMENT CALL threads=32;
+---- ok
+-STATEMENT MATCH (a:P), (c:P) WHERE c.v = 7919 AND a.m = c.m WITH a.id AS v MATCH (b:P) WHERE b.v = v RETURN count(*), sum(b.id);
+---- 1
+8127|3649293333

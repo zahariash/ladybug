@@ -1,5 +1,7 @@
 #pragma once
 
+#include <algorithm>
+
 #include "processor/result/base_hash_table.h"
 #include "processor/result/factorized_table.h"
 
@@ -8,9 +10,12 @@ namespace storage {
 class MemoryManager;
 }
 namespace processor {
+class SpilledTuples;
 
 class JoinHashTable : public BaseHashTable {
 public:
+    std::unique_ptr<JoinHashTable> createEmptyCopy() const;
+
     static void copySelVector(const common::SelectionVector& from, common::SelectionVector& to);
 
     JoinHashTable(storage::MemoryManager& memoryManager, common::logical_type_vec_t keyTypes,
@@ -25,8 +30,17 @@ public:
     uint64_t appendVectorWithSorting(common::ValueVector* keyVector,
         std::vector<common::ValueVector*> payloadVectors);
 
-    void allocateHashSlots(uint64_t numTuples);
+    static uint64_t getNumHashSlots(uint64_t numTuples);
+    // Fewer slots than there are tuples still work, but make the chains longer.
+    static uint64_t getMinNumHashSlots(uint64_t numTuples) {
+        return std::max<uint64_t>(getNumHashSlots(numTuples) / 4, 1);
+    }
+    void allocateHashSlots(uint64_t numTuples) { allocateNumHashSlots(getNumHashSlots(numTuples)); }
+    void allocateNumHashSlots(uint64_t numSlots);
     void buildHashSlots();
+    // Does the same for the tuples of one block. Several threads can do this for different blocks.
+    void buildHashSlotsConcurrently(common::idx_t blockIdx);
+    uint64_t getNumTupleBlocks() const { return factorizedTable->getTupleDataBlocks().size(); }
 
     // The tmpHashResultVector may be null if there is only one keyVector
     void probe(const std::vector<common::ValueVector*>& keyVectors, common::ValueVector& hashVector,
@@ -44,7 +58,16 @@ public:
         uint8_t** tuplesToRead, uint64_t startPos, uint64_t numTuplesToRead) {
         factorizedTable->lookup(vectors, colIdxesToScan, tuplesToRead, startPos, numTuplesToRead);
     }
+    // Hashes the keys as appendVectors does. The result is valid until the next call.
+    const common::ValueVector& computeHashes(const std::vector<common::ValueVector*>& keyVectors) {
+        computeVectorHashes(keyVectors);
+        return *hashVector;
+    }
+    void append(const SpilledTuples& tuples, uint64_t partitionIdx);
     void merge(JoinHashTable& other) { factorizedTable->merge(*other.factorizedTable); }
+    uint64_t getMemoryUsage() const {
+        return factorizedTable->getMemoryUsage() + hashSlotsBlocks.size() * HASH_BLOCK_SIZE;
+    }
     bool isMatchNullKeys() const { return matchNullKeys; }
     // Drop all entries and hash slots so the table can be re-built on the next execution of a
     // cached physical plan. Nothing outside the owning HashJoinSharedState references the
@@ -74,17 +97,19 @@ public:
                                 ->getData()))[slotIdx & slotIdxInBlockMask];
     }
 
+    common::offset_t getHashValueColOffset() const;
+
 private:
     uint64_t appendVectorsDiscardingNulls(const std::vector<common::ValueVector*>& keyVectors,
         const std::vector<common::ValueVector*>& payloadVectors, common::DataChunkState* keyState);
     uint8_t** findHashSlot(const uint8_t* tuple) const;
     // This function returns the pointer that previously stored in the same slot.
     uint8_t* insertEntry(uint8_t* tuple) const;
+    template<typename FUNC>
+    void insertTuples(const DataBlock& tupleBlock, FUNC&& insert) const;
 
     // Join hash table assumes all keys to be flat.
     void computeVectorHashes(std::vector<common::ValueVector*> keyVectors);
-
-    common::offset_t getHashValueColOffset() const;
 
 private:
     static constexpr uint64_t PREV_PTR_COL_IDX = 1;
