@@ -9,18 +9,18 @@ namespace processor {
 struct AggregateInfo {
     DataPos aggVectorPos;
     std::vector<data_chunk_pos_t> multiplicityChunksPos;
-    common::LogicalType distinctAggKeyType;
+    common::LogicalType inputType;
 
     AggregateInfo(const DataPos& aggVectorPos, std::vector<data_chunk_pos_t> multiplicityChunksPos,
-        common::LogicalType distinctAggKeyType)
+        common::LogicalType inputType)
         : aggVectorPos{aggVectorPos}, multiplicityChunksPos{std::move(multiplicityChunksPos)},
-          distinctAggKeyType{std::move(distinctAggKeyType)} {}
+          inputType{std::move(inputType)} {}
     EXPLICIT_COPY_DEFAULT_MOVE(AggregateInfo);
 
 private:
     AggregateInfo(const AggregateInfo& other)
         : aggVectorPos{other.aggVectorPos}, multiplicityChunksPos{other.multiplicityChunksPos},
-          distinctAggKeyType{other.distinctAggKeyType.copy()} {}
+          inputType{other.inputType.copy()} {}
 };
 
 struct AggregateInput {

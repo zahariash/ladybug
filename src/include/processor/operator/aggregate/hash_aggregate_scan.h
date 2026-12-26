@@ -41,11 +41,22 @@ public:
     double getProgress(ExecutionContext* context) const override;
 
 private:
+    // Not all groups are read if an operator above needs no more.
+    void finalizeInternal(ExecutionContext* /*context*/) override {
+        sharedState->closeSpilledTables();
+    }
+
+    bool scanSpilledPartition();
+    void writeAggregates(uint64_t numRows);
+
+private:
     std::vector<DataPos> groupByKeyVectorsPos;
     std::vector<common::ValueVector*> groupByKeyVectors;
     std::shared_ptr<HashAggregateSharedState> sharedState;
     std::vector<uint32_t> groupByKeyVectorsColIdxes;
     std::vector<uint8_t*> entries;
+    HashAggregateSharedState::LoadedPartition spilledPartition;
+    uint64_t nextRowInPartition = 0;
 };
 
 } // namespace processor
