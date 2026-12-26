@@ -26,6 +26,7 @@ function_set CountStarFunction::getFunctionSet() {
     auto aggFunc = std::make_unique<AggregateFunction>(name, std::vector<LogicalTypeID>{},
         LogicalTypeID::INT64, initialize, updateAll, updatePos, combine, finalize, false);
     aggFunc->needToHandleNulls = true;
+    aggFunc->stateOverflow.emplace();
     result.push_back(std::move(aggFunc));
     return result;
 }
