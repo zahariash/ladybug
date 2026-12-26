@@ -1,6 +1,8 @@
 #include <atomic>
 #include <chrono>
+#include <functional>
 #include <memory>
+#include <stdexcept>
 #include <thread>
 #include <vector>
 
@@ -119,6 +121,32 @@ public:
 private:
     main::ClientContext* context;
 };
+
+// A two-thread task runs on the pool, so a worker finalizes it.
+class FinalizingTask final : public common::Task {
+public:
+    explicit FinalizingTask(std::function<void()> onFinalize)
+        : Task{2}, onFinalize{std::move(onFinalize)} {}
+
+    void run() override {}
+    void finalize() override {
+        onFinalize();
+        ++numFinalized;
+    }
+
+    std::atomic<uint64_t> numFinalized{0};
+
+private:
+    std::function<void()> onFinalize;
+};
+
+bool waitUntil(const std::function<bool()>& condition) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (!condition() && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return condition();
+}
 
 void schedule(main::Connection& conn, const std::shared_ptr<common::Task>& task) {
     auto* context = conn.getClientContext();
@@ -328,5 +356,66 @@ TEST(TaskSchedulerTest, TimeoutInterruptsStatementStartedAfterDeadline) {
     schedule(conn, outer);
     EXPECT_EQ(child->threadID, outer->threadID);
     EXPECT_TRUE(child->sawInterrupt.load());
+}
+
+// finalize() returns only after a one-thread and a two-thread task of another connection ran.
+TEST(TaskSchedulerTest, OtherTasksRunDuringFinalize) {
+    main::Database db(":memory:", main::SystemConfig(-1u, 2));
+    main::Connection conn(&db);
+    main::Connection otherConn(&db);
+    std::atomic<bool> finalizing{false}, othersDone{false};
+    bool sawOthersDone = false;
+    auto task = std::make_shared<FinalizingTask>([&] {
+        finalizing = true;
+        sawOthersDone = waitUntil([&] { return othersDone.load(); });
+    });
+    std::thread other{[&] {
+        waitUntil([&] { return finalizing.load(); });
+        std::atomic<uint64_t> active{0}, peak{0};
+        schedule(otherConn, std::make_shared<CountingTask>(active, peak));
+        schedule(otherConn, std::make_shared<CountingTask>(active, peak, 2 /* maxNumThreads */));
+        othersDone = true;
+    }};
+    schedule(conn, task);
+    other.join();
+    EXPECT_TRUE(sawOthersDone);
+}
+
+// The waiting thread notices the deadline although a worker is still inside finalize().
+TEST(TaskSchedulerTest, TimeoutInterruptsDuringFinalize) {
+    main::Database db(":memory:", main::SystemConfig(-1u, 2));
+    main::Connection conn(&db);
+    conn.setQueryTimeOut(100);
+    auto* context = conn.getClientContext();
+    context->startTimer();
+    bool sawInterrupt = false;
+    schedule(conn, std::make_shared<FinalizingTask>(
+                       [&] { sawInterrupt = waitUntil([&] { return context->interrupted(); }); }));
+    EXPECT_TRUE(sawInterrupt);
+}
+
+// Guard: the caller frees what finalize() uses once the task completes, so it has to wait for it,
+// also when the timeout wakes it during finalize().
+TEST(TaskSchedulerTest, CallerWaitsForFinalize) {
+    main::Database db(":memory:", main::SystemConfig(-1u, 2));
+    main::Connection conn(&db);
+    conn.setQueryTimeOut(50);
+    conn.getClientContext()->startTimer();
+    auto task = std::make_shared<FinalizingTask>(
+        [] { std::this_thread::sleep_for(std::chrono::milliseconds(300)); });
+    schedule(conn, task);
+    EXPECT_EQ(task->numFinalized.load(), 1u);
+}
+
+// Guard: the caller gets the exception of finalize(), and the worker takes further tasks.
+TEST(TaskSchedulerTest, CallerGetsExceptionOfFinalize) {
+    main::Database db(":memory:", main::SystemConfig(-1u, 1));
+    main::Connection conn(&db);
+    auto failing =
+        std::make_shared<FinalizingTask>([] { throw std::runtime_error("finalize failed"); });
+    EXPECT_THROW(schedule(conn, failing), std::runtime_error);
+    auto next = std::make_shared<FinalizingTask>([] {});
+    schedule(conn, next);
+    EXPECT_EQ(next->numFinalized.load(), 1u);
 }
 #endif

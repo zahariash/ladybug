@@ -20,11 +20,10 @@ using lock_t = std::unique_lock<std::mutex>;
  * inline, or a thread holding a slot that queued T and works on it before waiting) has
  * registered itself to T. They can also
  * assume that after run() is called W will deregister itself from T. When deregistering, if W is
- * the last worker to finish on T, i.e., once W finishes, T will be completed, the
- * finalize() will be called. So the run() and finalize() calls are separate
- * calls and if there is some state from the run() function execution that will be needed by
- * finalize, users should save it somewhere that can be accessed in
- * finalize(). See ProcessorTask for an example of this.
+ * the last worker to finish on T, it calls finalize(), and T is completed once that returned. So
+ * the run() and finalize() calls are separate calls and if there is some state from the run()
+ * function execution that will be needed by finalize, users should save it somewhere that can be
+ * accessed in finalize(). See ProcessorTask for an example of this.
  */
 // EXTENSION ABI: extensions subclass Task and ship once per minor version, so they must keep
 // working with patch-release CLIs. Inline methods and the vtable bake member offsets into
@@ -40,11 +39,9 @@ public:
 
     virtual ~Task() = default;
     virtual void run() = 0;
-    // This function is called from inside deRegisterThreadAndFinalizeTaskIfNecessary() only
-    // once by the last registered worker that is completing this task. So the task lock is
-    // already acquired. So do not attempt to acquire the task lock inside. If needed we can
-    // make the deregister function release the lock before calling finalize and
-    // drop this assumption.
+    // Called once, by the last registered thread, unless a thread threw. The task completes only
+    // after this returned. Neither the task's nor the scheduler's mutex is held, so finalize() of
+    // tasks of other queries can run at the same time.
     virtual void finalize() {}
     // If task should terminate all subsequent tasks.
     virtual bool terminate() { return false; }
@@ -67,6 +64,7 @@ public:
 
     bool registerThread();
 
+    // REQUIRES: the scheduler's mutex is not held, since finalize() can take seconds.
     void deRegisterThreadAndFinalizeTask();
 
     void setException(const std::exception_ptr& exceptionPtr) {
@@ -85,6 +83,14 @@ public:
     }
 
 private:
+    // The steps of deRegisterThreadAndFinalizeTask(). If deRegisterThread() returns true, the
+    // calling thread was the last one and must call runFinalize() and then complete().
+    [[nodiscard]] bool deRegisterThread();
+    // REQUIRES: the scheduler's mutex is not held, since finalize() can take seconds.
+    void runFinalize();
+    // Wakes the waiting thread, which may then free everything the task refers to.
+    void complete();
+
     bool canRegisterNoLock() const {
         return 0 == numThreadsFinished && maxNumThreads > numThreadsRegistered;
     }
