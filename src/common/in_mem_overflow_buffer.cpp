@@ -25,6 +25,7 @@ uint8_t* BufferBlock::data() const {
 uint8_t* InMemOverflowBuffer::allocateSpace(uint64_t size) {
     if (requireNewBlock(size)) {
         if (!blocks.empty() && currentBlock()->currentOffset == 0) {
+            numBytes -= currentBlock()->size();
             blocks.pop_back();
         }
         allocateNewBlock(size);
@@ -35,11 +36,13 @@ uint8_t* InMemOverflowBuffer::allocateSpace(uint64_t size) {
 }
 
 void InMemOverflowBuffer::resetBuffer() {
+    numBytes = 0;
     if (!blocks.empty()) {
         // Last block is usually the largest
         auto lastBlock = std::move(blocks.back());
         blocks.clear();
         lastBlock->resetCurrentOffset();
+        numBytes = lastBlock->size();
         blocks.push_back(std::move(lastBlock));
     }
 }
@@ -62,6 +65,7 @@ void InMemOverflowBuffer::allocateNewBlock(uint64_t size) {
         newBlock = make_unique<BufferBlock>(memoryManager->allocateBuffer(
             false /* do not initialize to zero */, std::max(min, size)));
     }
+    numBytes += newBlock->size();
     blocks.push_back(std::move(newBlock));
 }
 

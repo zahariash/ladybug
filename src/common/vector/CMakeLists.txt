@@ -1,6 +1,7 @@
 add_library(lbug_common_vector
         OBJECT
         auxiliary_buffer.cpp
+        row_overflow.cpp
         value_vector.cpp)
 
 set(ALL_OBJECT_FILES
