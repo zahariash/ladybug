@@ -138,6 +138,13 @@ struct EnableInMemoryHashIndexSetting {
     static common::Value getSetting(const ClientContext* context);
 };
 
+struct MaxSpillSizeSetting {
+    static constexpr auto name = "max_spill_size";
+    static constexpr auto inputType = common::LogicalTypeID::INT64;
+    static void setContext(ClientContext* context, const common::Value& parameter);
+    static common::Value getSetting(const ClientContext* context);
+};
+
 struct SpillToDiskSetting {
     static constexpr auto name = "spill_to_disk";
     static constexpr auto inputType = common::LogicalTypeID::BOOL;

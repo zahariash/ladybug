@@ -398,6 +398,17 @@ common::Value PhysicalPlanPoolPerThreadSetting::getSetting(const ClientContext* 
     return common::Value(static_cast<int64_t>(context->getDBConfig()->physicalPlanPoolPerThread));
 }
 
+void MaxSpillSizeSetting::setContext(ClientContext* context, const common::Value& parameter) {
+    parameter.validateType(inputType);
+    storage::MemoryManager::Get(*context)->getBufferManager()->getSpillSpace().setMaxSize(
+        toUnsignedSetting<uint64_t>(name, parameter));
+}
+
+common::Value MaxSpillSizeSetting::getSetting(const ClientContext* context) {
+    return common::Value(
+        storage::MemoryManager::Get(*context)->getBufferManager()->getSpillSpace().getMaxSize());
+}
+
 void SpillToDiskSetting::setContext(ClientContext* context, const common::Value& parameter) {
     parameter.validateType(inputType);
     context->getDBConfigUnsafe()->enableSpillingToDisk = parameter.getValue<bool>();
