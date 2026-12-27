@@ -54,6 +54,7 @@ public:
     virtual std::vector<IndexStorageEntry> getStorageEntries() const = 0;
     virtual bool tryLock() = 0;
     virtual std::unique_lock<std::shared_mutex> adoptLock() = 0;
+    virtual std::unique_lock<std::shared_mutex> lock() = 0;
 };
 
 // HashIndex is the entrance to handle all updates and lookups into the index after building from
@@ -182,6 +183,7 @@ public:
 
     bool tryLock() override { return localStorage->tryLock(); }
     std::unique_lock<std::shared_mutex> adoptLock() override { return localStorage->adoptLock(); }
+    std::unique_lock<std::shared_mutex> lock() override { return localStorage->lock(); }
 
     bool checkpoint(PageAllocator& pageAllocator) override {
         return checkpoint(pageAllocator, nullptr);
@@ -421,6 +423,9 @@ public:
     bool tryLockTypedIndex(uint64_t indexPos) { return hashIndices[indexPos]->tryLock(); }
     std::unique_lock<std::shared_mutex> adoptLockOfTypedIndex(uint64_t indexPos) {
         return hashIndices[indexPos]->adoptLock();
+    }
+    std::unique_lock<std::shared_mutex> lockTypedIndex(uint64_t indexPos) {
+        return hashIndices[indexPos]->lock();
     }
 
     bool lookup(const transaction::Transaction* trx, common::string_t key, common::offset_t& result,
