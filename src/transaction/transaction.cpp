@@ -15,6 +15,7 @@
 #include "storage/undo_buffer.h"
 #include "storage/wal/local_wal.h"
 #include "transaction/transaction_context.h"
+#include "transaction/transaction_manager.h"
 #include <format>
 
 using namespace lbug::catalog;
@@ -65,6 +66,13 @@ Transaction::Transaction(TransactionType transactionType, common::transaction_t 
 
 bool Transaction::shouldLogToWAL() const {
     return isWriteTransaction() && !clientContext->isInMemory();
+}
+
+void Transaction::prepareForUnloggedRows() {
+    TransactionManager::Get(*clientContext)->setHasUnloggedRows();
+    if (clientContext->getDBConfig()->autoCheckpoint) {
+        setForceCheckpoint();
+    }
 }
 
 bool Transaction::shouldForceCheckpoint() const {

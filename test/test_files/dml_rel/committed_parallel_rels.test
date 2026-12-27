@@ -103,6 +103,9 @@ KF|2000|30000000|29990
 ---- ok
 -STATEMENT MATCH (a:P {id: 1}), (b:P {id: 2}) UNWIND range(1, 3000) AS i CREATE (a)-[:K {since: i}]->(b);
 ---- ok
+# Keep the COPY from being logged instead of written to the table directly.
+-STATEMENT CALL checkpoint_threshold=0;
+---- ok
 -STATEMENT BEGIN TRANSACTION;
 ---- ok
 -STATEMENT MATCH (:P {id: 1})-[r:K]->(:P {id: 2}) SET r.since = 0;

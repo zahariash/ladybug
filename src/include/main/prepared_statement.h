@@ -92,6 +92,9 @@ struct CachedPreparedStatement {
     bool modifiesNativeDatabase = false;
     std::vector<std::pair<std::string, transaction::DatabaseModificationType>>
         modifiedAttachedDatabases;
+    // A COPY into a rel table decides during execution whether it logs its rows, see
+    // Partitioner::finalizeInternal.
+    bool copiesIntoNativeNodeTable = false;
 
     // Pool of cloned physical plans ready for reuse, keyed by executing thread.
     // Cloning the cached template per execution costs hundreds of small allocations

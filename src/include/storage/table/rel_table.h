@@ -290,6 +290,14 @@ public:
         nextRelOffset += numRels;
         return currentRelOffset;
     }
+    // Gives back `numRels` unused offsets from `firstRelOffset` on. They stay a gap if others were
+    // reserved after them.
+    void returnRelOffsets(common::offset_t firstRelOffset, common::offset_t numRels) {
+        std::unique_lock xLck{relOffsetMtx};
+        if (nextRelOffset == firstRelOffset + numRels) {
+            nextRelOffset = firstRelOffset;
+        }
+    }
 
     void pushInsertInfo(const transaction::Transaction* transaction,
         common::RelDataDirection direction, const CSRNodeGroup& nodeGroup,

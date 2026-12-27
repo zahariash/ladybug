@@ -474,6 +474,9 @@
 ---- ok
 -STATEMENT CREATE REL TABLE T(FROM A TO A);
 ---- ok
+# Keep the COPY from being logged instead of written to the table directly.
+-STATEMENT CALL checkpoint_threshold=0;
+---- ok
 -STATEMENT BEGIN TRANSACTION;
 ---- ok
 -STATEMENT COPY T FROM (UNWIND range(0, 499) AS i RETURN (i % 100), ((i + 1) % 100));

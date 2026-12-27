@@ -98,8 +98,10 @@ True
 ---- 0
 -STATEMENT COPY knows FROM "${LBUG_ROOT_DIRECTORY}/dataset/tinysnb/eKnows.csv";
 ---- ok
-# second copy should trigger space reclaiming
+# the checkpoint after the second copy should trigger space reclaiming
 -STATEMENT COPY knows FROM "${LBUG_ROOT_DIRECTORY}/dataset/tinysnb/eKnows_2.csv";
+---- ok
+-STATEMENT CHECKPOINT;
 ---- ok
 -STATEMENT call fsm_info() return sum(num_pages) >= 10
 ---- 1

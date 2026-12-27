@@ -778,6 +778,8 @@ TEST_F(EmptyVertexScanTest, CSRIndexNonSequentialAppendAndPartialRollback) {
 
     // Roll back a partial in-memory COPY append (exercises CSRNodeGroup::rollbackInsert with
     // startRow > 0) and append again.
+    // Keep the small COPY from being logged instead of written to the table directly.
+    ASSERT_TRUE(conn->query("CALL checkpoint_threshold=0;")->isSuccess());
     ASSERT_TRUE(conn->query("BEGIN TRANSACTION;")->isSuccess());
     ASSERT_TRUE(conn->query("COPY R FROM (UNWIND range(1, 10) AS i RETURN 0, 2);")->isSuccess());
     ASSERT_TRUE(conn->query("ROLLBACK;")->isSuccess());

@@ -500,6 +500,7 @@ std::unique_ptr<QueryResult> ClientContext::executeWithParams(PreparedStatement*
             newCachedStatement->hasUncommittedCatalogChanges;
         cachedStatement->usesAttachedDatabase = newCachedStatement->usesAttachedDatabase;
         cachedStatement->modifiesNativeDatabase = newCachedStatement->modifiesNativeDatabase;
+        cachedStatement->copiesIntoNativeNodeTable = newCachedStatement->copiesIntoNativeNodeTable;
         cachedStatement->modifiedAttachedDatabases =
             std::move(newCachedStatement->modifiedAttachedDatabases);
         cachedStatement->needsRebind = false;
@@ -715,6 +716,7 @@ void collectDatabaseModifications(const planner::LogicalOperator* op,
                 DatabaseModificationType::COPY_FROM);
         } else {
             cached.modifiesNativeDatabase = true;
+            cached.copiesIntoNativeNodeTable = copyFrom.getInfo()->tableType == TableType::NODE;
         }
     } break;
     case LogicalOperatorType::INSERT: {
@@ -1104,11 +1106,8 @@ std::unique_ptr<QueryResult> ClientContext::executeNoLock(PreparedStatement* pre
                     result = localDatabase->queryProcessor->execute(physicalPlan.get(),
                         executionContext.get());
                 } else {
-                    if (preparedStatement->getStatementType() == StatementType::COPY_FROM &&
-                        cachedStatement->modifiesNativeDatabase && getDBConfig()->autoCheckpoint) {
-                        // Note: We force checkpoint for COPY_FROM statement unless the user has
-                        // disabled automatic checkpointing.
-                        Transaction::Get(*this)->setForceCheckpoint();
+                    if (cachedStatement->copiesIntoNativeNodeTable) {
+                        Transaction::Get(*this)->prepareForUnloggedRows();
                     }
                     result = localDatabase->queryProcessor->execute(physicalPlan.get(),
                         executionContext.get());

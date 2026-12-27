@@ -2,11 +2,17 @@
 
 #include "binder/expression/expression_util.h"
 #include "catalog/catalog.h"
+#include "main/client_context.h"
+#include "main/db_config.h"
 #include "processor/execution_context.h"
 #include "storage/storage_manager.h"
+#include "storage/table/list_chunk_data.h"
 #include "storage/table/node_table.h"
 #include "storage/table/rel_table.h"
+#include "storage/table/string_chunk_data.h"
+#include "storage/table/struct_chunk_data.h"
 #include "transaction/transaction.h"
+#include "transaction/transaction_manager.h"
 
 using namespace lbug::common;
 using namespace lbug::storage;
@@ -92,6 +98,8 @@ void Partitioner::initGlobalStateInternal(ExecutionContext* context) {
         sharedState->relTable = storageManager->getTable(relEntryInfo->oid)->ptrCast<RelTable>();
     }
     sharedState->initialize(dataInfo.columnTypes, info.infos.size(), clientContext);
+    sharedState->firstRelOffset =
+        sharedState->relTable->getNumTotalRows(&transaction::DUMMY_TRANSACTION);
 }
 
 void Partitioner::initLocalStateInternal(ResultSet* resultSet, ExecutionContext* context) {
@@ -130,6 +138,83 @@ void Partitioner::initializePartitioningStates(const logical_type_vec_t& columnT
     }
 }
 
+namespace {
+
+// The first columns of a rel COPY are the two node offsets and the rel offset.
+constexpr idx_t FIRST_PROPERTY_COLUMN = 3;
+
+// Inserts rels one at a time through RelTable::insert, which checks the constraints and logs them.
+class SingleRelInserter {
+public:
+    SingleRelInserter(RelTable& relTable, const logical_type_vec_t& columnTypes, idx_t numColumns,
+        MemoryManager& mm)
+        : relTable{relTable}, state{DataChunkState::getSingleValueDataChunkState()},
+          srcNodeID{LogicalType::INTERNAL_ID(), &mm, state},
+          dstNodeID{LogicalType::INTERNAL_ID(), &mm, state},
+          relID{LogicalType::INTERNAL_ID(), &mm, state} {
+        for (auto c = FIRST_PROPERTY_COLUMN; c < numColumns; ++c) {
+            properties.push_back(std::make_unique<ValueVector>(columnTypes[c].copy(), &mm, state));
+        }
+    }
+
+    // `writeProperty(column, vector)` writes one value to position 0 of the vector.
+    template<typename WRITE_PROPERTY>
+    void insert(transaction::Transaction* transaction, offset_t srcOffset, offset_t dstOffset,
+        const WRITE_PROPERTY& writeProperty) {
+        srcNodeID.setValue<nodeID_t>(0, nodeID_t{srcOffset, relTable.getFromNodeTableID()});
+        dstNodeID.setValue<nodeID_t>(0, nodeID_t{dstOffset, relTable.getToNodeTableID()});
+        std::vector<ValueVector*> propertyVectors{&relID};
+        for (auto i = 0u; i < properties.size(); ++i) {
+            properties[i]->resetAuxiliaryBuffer();
+            writeProperty(FIRST_PROPERTY_COLUMN + i, *properties[i]);
+            propertyVectors.push_back(properties[i].get());
+        }
+        RelTableInsertState insertState(srcNodeID, dstNodeID, std::move(propertyVectors));
+        relTable.insert(transaction, insertState);
+    }
+
+private:
+    RelTable& relTable;
+    std::shared_ptr<DataChunkState> state;
+    ValueVector srcNodeID;
+    ValueVector dstNodeID;
+    ValueVector relID;
+    std::vector<std::unique_ptr<ValueVector>> properties;
+};
+
+// Estimates the space that values take in the WAL, where each one comes with its own type.
+uint64_t getLoggedSize(const ColumnChunkData& chunk) {
+    constexpr uint64_t OVERHEAD_PER_VALUE = 16;
+    const auto numValues = chunk.getNumValues();
+    const auto physicalType = chunk.getDataType().getPhysicalType();
+    auto size = numValues * OVERHEAD_PER_VALUE;
+    switch (physicalType) {
+    case PhysicalTypeID::STRING:
+    case PhysicalTypeID::JSON: {
+        const auto& stringChunk = chunk.cast<StringChunkData>();
+        for (auto i = 0u; i < numValues; ++i) {
+            size += chunk.isNull(i) ? 0 : stringChunk.getStringLength(i);
+        }
+    } break;
+    case PhysicalTypeID::LIST:
+    case PhysicalTypeID::ARRAY: {
+        size += getLoggedSize(*chunk.cast<ListChunkData>().getDataColumnChunk());
+    } break;
+    case PhysicalTypeID::STRUCT: {
+        const auto& structChunk = chunk.cast<StructChunkData>();
+        for (auto i = 0u; i < structChunk.getNumChildren(); ++i) {
+            size += getLoggedSize(structChunk.getChild(i));
+        }
+    } break;
+    default: {
+        size += numValues * PhysicalTypeUtils::getFixedTypeSize(physicalType);
+    }
+    }
+    return size;
+}
+
+} // namespace
+
 void Partitioner::executeInternal(ExecutionContext* context) {
     const auto relOffsetVector = resultSet->getValueVector(info.relOffsetDataPos);
     auto* mm = MemoryManager::Get(*context->clientContext);
@@ -161,40 +246,21 @@ void Partitioner::executeInternal(ExecutionContext* context) {
         if (!uncommittedPositions.empty()) {
             // Route rels referencing uncommitted local nodes through LocalRelTable so they remain
             // visible pre-commit and remap accurately to committed node offsets at commit time.
-            auto singleState = DataChunkState::getSingleValueDataChunkState();
-            ValueVector srcNodeIDVec(LogicalType::INTERNAL_ID(), mm, singleState);
-            ValueVector dstNodeIDVec(LogicalType::INTERNAL_ID(), mm, singleState);
-            ValueVector relIDVec(LogicalType::INTERNAL_ID(), mm, singleState);
-            std::vector<std::unique_ptr<ValueVector>> propStorage;
-            std::vector<ValueVector*> propVecs;
-            propVecs.reserve(dataInfo.columnEvaluators.size() - 2);
-            propVecs.push_back(&relIDVec);
-            for (auto c = 3u; c < dataInfo.columnEvaluators.size(); ++c) {
-                propStorage.push_back(
-                    std::make_unique<ValueVector>(dataInfo.columnTypes[c].copy(), mm, singleState));
-                propVecs.push_back(propStorage.back().get());
-            }
-            const auto fromTableID = sharedState->relTable->getFromNodeTableID();
-            const auto toTableID = sharedState->relTable->getToNodeTableID();
-            RelTableInsertState insertState(srcNodeIDVec, dstNodeIDVec, std::move(propVecs));
+            SingleRelInserter inserter(*sharedState->relTable, dataInfo.columnTypes,
+                dataInfo.columnTypes.size() - dataInfo.numWarningColumns, *mm);
             std::lock_guard lck{sharedState->mtx};
             for (const auto pos : uncommittedPositions) {
                 const auto srcPos =
                     srcVec->state->isFlat() ? srcVec->state->getSelVector()[0] : pos;
                 const auto dstPos =
                     dstVec->state->isFlat() ? dstVec->state->getSelVector()[0] : pos;
-                srcNodeIDVec.setValue<nodeID_t>(0,
-                    nodeID_t{srcVec->getValue<offset_t>(srcPos), fromTableID});
-                dstNodeIDVec.setValue<nodeID_t>(0,
-                    nodeID_t{dstVec->getValue<offset_t>(dstPos), toTableID});
-                for (auto c = 3u; c < dataInfo.columnEvaluators.size(); ++c) {
-                    auto* evalVec = dataInfo.columnEvaluators[c]->resultVector.get();
-                    const auto valPos =
-                        evalVec->state->isFlat() ? evalVec->state->getSelVector()[0] : pos;
-                    propStorage[c - 3]->resetAuxiliaryBuffer();
-                    propStorage[c - 3]->copyFromVectorData(0, evalVec, valPos);
-                }
-                sharedState->relTable->insert(transaction, insertState);
+                inserter.insert(transaction, srcVec->getValue<offset_t>(srcPos),
+                    dstVec->getValue<offset_t>(dstPos), [&](idx_t column, ValueVector& output) {
+                        auto* evalVec = dataInfo.columnEvaluators[column]->resultVector.get();
+                        const auto valPos =
+                            evalVec->state->isFlat() ? evalVec->state->getSelVector()[0] : pos;
+                        output.copyFromVectorData(0, evalVec, valPos);
+                    });
             }
             sharedState->numLocalRowsInserted.fetch_add(uncommittedPositions.size(),
                 std::memory_order_relaxed);
@@ -224,6 +290,75 @@ void Partitioner::executeInternal(ExecutionContext* context) {
         }
     }
     sharedState->merge(localState->partitioningBuffers);
+}
+
+// A COPY either logs its rows or writes them to the table directly. Direct writes need a checkpoint
+// at commit, and that rewrites most of a large table however few rows are added to it.
+void Partitioner::finalizeInternal(ExecutionContext* context) {
+    if (!dataInfo.isNativeTable) {
+        return;
+    }
+    if (shouldLogRows(*context->clientContext)) {
+        insertRowsThroughWAL(context);
+    } else {
+        transaction::Transaction::Get(*context->clientContext)->prepareForUnloggedRows();
+    }
+}
+
+bool Partitioner::shouldLogRows(const main::ClientContext& context) const {
+    if (sharedState->firstRelOffset == 0 ||
+        !transaction::Transaction::Get(context)->shouldLogToWAL() ||
+        transaction::TransactionManager::Get(context)->hasUnloggedRows()) {
+        return false;
+    }
+    constexpr uint64_t OVERHEAD_PER_COLUMN = 32;
+    const auto numColumns = dataInfo.columnTypes.size() - dataInfo.numWarningColumns;
+    const auto maxSize = context.getDBConfig()->checkpointThreshold;
+    const auto& partitions = sharedState->partitioningBuffers[0]->partitions;
+    uint64_t size = 0;
+    for (const auto& partition : partitions) {
+        for (const auto& chunkedGroup : partition->getChunkedGroups()) {
+            size += chunkedGroup->getNumRows() * numColumns * OVERHEAD_PER_COLUMN;
+        }
+    }
+    // Stops at the limit, so that this never loads more than that of what was spilled to disk.
+    for (const auto& partition : partitions) {
+        for (const auto& chunkedGroup : partition->getChunkedGroups()) {
+            if (size > maxSize) {
+                return false;
+            }
+            chunkedGroup->loadFromDisk(sharedState->mm);
+            for (auto c = 0u; c < numColumns; ++c) {
+                size += getLoggedSize(chunkedGroup->getColumnChunk(c));
+            }
+        }
+    }
+    return size <= maxSize;
+}
+
+void Partitioner::insertRowsThroughWAL(ExecutionContext* context) const {
+    auto* transaction = transaction::Transaction::Get(*context->clientContext);
+    SingleRelInserter inserter(*sharedState->relTable, dataInfo.columnTypes,
+        dataInfo.columnTypes.size() - dataInfo.numWarningColumns, sharedState->mm);
+    row_idx_t numRows = 0;
+    for (const auto& partition : sharedState->partitioningBuffers[0]->partitions) {
+        for (const auto& chunkedGroup : partition->getChunkedGroups()) {
+            const auto& srcOffsets = chunkedGroup->getColumnChunk(0);
+            const auto& dstOffsets = chunkedGroup->getColumnChunk(1);
+            for (auto row = 0u; row < chunkedGroup->getNumRows(); ++row) {
+                inserter.insert(transaction, srcOffsets.getValue<offset_t>(row),
+                    dstOffsets.getValue<offset_t>(row), [&](idx_t column, ValueVector& output) {
+                        chunkedGroup->getColumnChunk(column).lookup(row, output, 0);
+                    });
+            }
+            numRows += chunkedGroup->getNumRows();
+        }
+    }
+    sharedState->numLocalRowsInserted.fetch_add(numRows, std::memory_order_relaxed);
+    // The rows get new offsets at commit.
+    sharedState->relTable->returnRelOffsets(sharedState->firstRelOffset, numRows);
+    // Leaves nothing to write for RelBatchInsert, which starts after this task.
+    sharedState->numPartitions.fill(0);
 }
 
 void Partitioner::evaluateExpressions(uint64_t numRels) const {

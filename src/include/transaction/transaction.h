@@ -116,6 +116,9 @@ public:
     int64_t getCurrentTS() const { return currentTS; }
 
     void setForceCheckpoint() { forceCheckpoint = true; }
+    // For a COPY that does not log its rows: only a checkpoint makes them durable, so this forces
+    // one unless the user has disabled automatic checkpointing.
+    void prepareForUnloggedRows();
     bool shouldAppendToUndoBuffer() const {
         // Only write transactions and recovery transactions should append to the undo buffer.
         return isWriteTransaction() || isRecovery();

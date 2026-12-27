@@ -695,6 +695,8 @@ void TransactionManager::checkpointNoLock(main::ClientContext& clientContext,
         }
     }
     checkpointer->postCheckpointCleanup(canResetPageManagerToCurrent);
+    // The write gate is still closed, so all rows that a COPY has written are in this checkpoint.
+    unloggedRows.store(false, std::memory_order_release);
     if (autoCheckpointSkips != 0) {
         std::clog << std::format("Checkpoint completed (automatic checkpoint deferrals = {}).",
                          autoCheckpointSkips)

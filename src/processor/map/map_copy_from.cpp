@@ -116,7 +116,8 @@ std::unique_ptr<PhysicalOperator> PlanMapper::mapPartitioner(
     }
     auto dataInfo = PartitionerDataInfo(copyFromInfo.tableName, extraInfo.fromTableName,
         extraInfo.toTableName, LogicalType::copy(columnTypes), std::move(columnEvaluators),
-        copyFromInfo.columnEvaluateTypes);
+        copyFromInfo.columnEvaluateTypes, copyFromInfo.getWarningColumns().size(),
+        copyFromInfo.dbName.empty());
     auto sharedState =
         std::make_shared<CopyPartitionerSharedState>(*MemoryManager::Get(*clientContext));
     expression_vector expressions;
