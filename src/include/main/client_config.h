@@ -29,9 +29,10 @@ struct CachedPreparedStatementScopeUtils {
 // Scope of statements for which node groups are split into sub-node-group morsels
 // (see ScanNodeTableSharedState). Safety valve for latent bugs in the sub-morsel path:
 // setting it to WRITES, BOTH or NONE trades the optimization for protection.
-// READS (default) keeps the fast path for read-only statements only.
+// READS (default) keeps the fast path for read-only statements, and for the query of a COPY into a
+// node table if its result is materialized before the first row is written.
 enum class SubNodeGroupMorselScope {
-    READS = 0,  // split morsels for read-only statements only
+    READS = 0,  // split morsels for reads only
     WRITES = 1, // split morsels for write statements only
     BOTH = 2,   // split morsels for reads and writes
     NONE = 3,   // disable sub-node-group morsels entirely
@@ -65,7 +66,7 @@ struct ClientConfigDefault {
     static constexpr CachedPreparedStatementScope CACHED_PREPARED_STATEMENT_SCOPE =
         CachedPreparedStatementScope::BOTH;
     // Statement kinds for which node groups are split into sub-node-group morsels.
-    // READS keeps the optimization for read-only statements while disabling it for writes.
+    // See SubNodeGroupMorselScope for what counts as a read.
     static constexpr SubNodeGroupMorselScope SUB_NODE_GROUP_MORSEL_SCOPE =
         SubNodeGroupMorselScope::READS;
     // Memory budget (in bytes) for the in-memory primary-key uniqueness buffer used when COPY-ing

@@ -41,6 +41,8 @@ public:
 
     common::SemiMask* getSemiMask() const { return semiMask.get(); }
 
+    void setReadBeforeWrites() { readBeforeWrites = true; }
+
     common::node_group_idx_t getNumUnCommittedNodeGroups() const {
         return numUnCommittedNodeGroups;
     }
@@ -64,6 +66,8 @@ private:
     std::vector<common::row_idx_t> committedGroupNumRows;
     // Next row (within the current committed node group) to hand out as a morsel.
     common::row_idx_t currentGroupNextRow = 0;
+    // True if the statement writes nothing before it has read all rows.
+    bool readBeforeWrites = false;
 };
 
 struct ScanNodeTablePrintInfo final : OPPrintInfo {
@@ -123,6 +127,12 @@ public:
     void initLocalStateInternal(ResultSet* resultSet, ExecutionContext* context) override;
 
     bool getNextTuplesInternal(ExecutionContext* context) override;
+
+    void setReadBeforeWrites() {
+        for (auto& sharedState : sharedStates) {
+            sharedState->setReadBeforeWrites();
+        }
+    }
 
     const ScanNodeTableSharedState& getSharedState(common::idx_t idx) const {
         DASSERT(idx < sharedStates.size());
