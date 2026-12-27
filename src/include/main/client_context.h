@@ -116,6 +116,9 @@ public:
     // Whether node groups may be split into sub-node-group morsels for a statement of the
     // given write-ness, per the `enable_sub_node_group_morsels` setting.
     bool isSubNodeGroupMorselEnabled(bool isWriteStatement) const;
+    // Whether the parser classified the statement that is executed as read-only. Its transaction can
+    // still be a write transaction, if it was started with BEGIN TRANSACTION.
+    bool isReadOnlyStatement() const { return readOnlyStatement; }
 
     // Replace function.
     void addScanReplace(function::ScanReplacement scanReplacement);
@@ -286,6 +289,7 @@ private:
     std::atomic<uint32_t> activeQueryCount{0};
     std::mutex mtxForClose;
     std::condition_variable cvForClose;
+    bool readOnlyStatement = false;
 };
 
 } // namespace main

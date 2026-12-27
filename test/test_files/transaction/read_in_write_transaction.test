@@ -1,0 +1,109 @@
+-DATASET CSV empty
+
+--
+
+# Several threads read a small table in parts, also after BEGIN TRANSACTION.
+-CASE ReadOwnChanges
+-STATEMENT CALL THREADS=4;
+---- ok
+-STATEMENT CREATE NODE TABLE A(id INT64 PRIMARY KEY, x INT64);
+---- ok
+-STATEMENT CREATE REL TABLE R(FROM A TO A);
+---- ok
+-STATEMENT COPY A FROM (UNWIND range(0, 19999) AS i RETURN i, 0);
+---- ok
+-STATEMENT COPY R FROM (MATCH (a:A) WHERE a.id < 10000 RETURN a.id, a.id + 10000);
+---- ok
+-STATEMENT CHECKPOINT;
+---- ok
+-STATEMENT BEGIN TRANSACTION;
+---- ok
+-STATEMENT MATCH (a:A) WHERE a.id % 4 = 1 SET a.x = 1;
+---- ok
+-STATEMENT MATCH (a:A) WHERE a.id % 100 = 0 DETACH DELETE a;
+---- ok
+-STATEMENT UNWIND range(20000, 24999) AS i CREATE (:A {id: i, x: 2});
+---- ok
+-STATEMENT MATCH (a:A {id: 24999}), (b:A) WHERE b.id < 10 AND b.id > 0 CREATE (a)-[:R]->(b);
+---- ok
+-LOG InTheTransaction
+-STATEMENT MATCH (a:A) RETURN a.x, count(*), sum(a.id);
+---- 3
+0|14800|148005000
+1|5000|49995000
+2|5000|112497500
+-STATEMENT MATCH (a:A)-[:R]->(b:A) RETURN a.x, count(*), sum(b.id);
+---- 3
+0|7400|111002500
+1|2500|37497500
+2|9|45
+-STATEMENT MATCH (a:A) WHERE a.id % 5000 = 1 RETURN a.id ORDER BY a.id;
+-CHECK_ORDER
+---- 5
+1
+5001
+10001
+15001
+20001
+-LOG WriteAfterRead
+-STATEMENT MATCH (a:A) WHERE a.x = 0 SET a.x = 3;
+---- ok
+-STATEMENT MATCH (a:A) RETURN a.x, count(*);
+---- 3
+1|5000
+2|5000
+3|14800
+-STATEMENT ROLLBACK;
+---- ok
+-STATEMENT MATCH (a:A)-[:R]->(b:A) RETURN a.x, count(*), sum(b.id);
+---- 1
+0|10000|149995000
+
+# The table has rows that were added after the last checkpoint, and the transaction copies more rows
+# into it.
+-CASE ReadCopiedRows
+-STATEMENT CALL THREADS=4;
+---- ok
+-STATEMENT CREATE NODE TABLE A(id INT64 PRIMARY KEY, x INT64);
+---- ok
+-STATEMENT COPY A FROM (UNWIND range(0, 9999) AS i RETURN i, 0);
+---- ok
+-STATEMENT CHECKPOINT;
+---- ok
+-STATEMENT UNWIND range(10000, 14999) AS i CREATE (:A {id: i, x: 1});
+---- ok
+-STATEMENT MATCH (a:A) WHERE a.id < 3000 DELETE a;
+---- ok
+-STATEMENT BEGIN TRANSACTION;
+---- ok
+-STATEMENT COPY A FROM (UNWIND range(15000, 34999) AS i RETURN i, 2);
+---- ok
+-STATEMENT MATCH (a:A) WHERE a.id % 1000 = 0 DELETE a;
+---- ok
+-STATEMENT MATCH (a:A) RETURN a.x, count(*), sum(a.id);
+---- 3
+0|6993|45454500
+1|4995|62437500
+2|19980|499500000
+-STATEMENT CALL enable_sub_node_group_morsels='WRITES';
+---- ok
+-STATEMENT MATCH (a:A) RETURN a.x, count(*), sum(a.id);
+---- 3
+0|6993|45454500
+1|4995|62437500
+2|19980|499500000
+-STATEMENT CALL enable_sub_node_group_morsels='NONE';
+---- ok
+-STATEMENT MATCH (a:A) RETURN a.x, count(*), sum(a.id);
+---- 3
+0|6993|45454500
+1|4995|62437500
+2|19980|499500000
+-STATEMENT ROLLBACK;
+---- ok
+-STATEMENT CALL enable_sub_node_group_morsels='READS';
+---- ok
+-STATEMENT MATCH (a:A) RETURN a.x, count(*), sum(a.id);
+---- 2
+0|7000|45496500
+1|5000|62497500
