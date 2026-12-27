@@ -1,0 +1,265 @@
+-DATASET CSV empty
+--
+
+# A small COPY into a rel table that has rows is logged and does not checkpoint, so these reopen
+# the database without a checkpoint on close.
+
+-CASE LoggedCopyOfAllKindsOfValuesSurvivesReopen
+-STATEMENT CALL force_checkpoint_on_close=false;
+---- ok
+-STATEMENT CREATE NODE TABLE N(id INT64 PRIMARY KEY);
+---- ok
+-STATEMENT CREATE REL TABLE R(FROM N TO N, gone INT64, s STRING, l INT64[], a INT64[2], st STRUCT(x INT64, y STRING[]), m MAP(STRING, INT64), d DATE, b BOOL);
+---- ok
+-STATEMENT COPY N FROM (UNWIND range(1, 300000) AS i RETURN i);
+---- ok
+-STATEMENT ALTER TABLE R DROP gone;
+---- ok
+-STATEMENT COPY R FROM (UNWIND range(1, 1000) AS i RETURN i, i + 1, 'first', [i], [i, i], {x: i, y: ['a']}, map(['k'], [i]), date('2020-01-01'), true);
+---- ok
+-STATEMENT COPY R FROM (UNWIND range(1, 299999, 60000) AS i RETURN i, i + 2, CASE WHEN i = 1 THEN NULL ELSE 'Zürich ' + CAST(i AS STRING) END, [i, i + 1, i + 2], [i, 7], {x: i, y: ['café', CAST(i AS STRING)]}, map(['a', 'b'], [i, 2]), date('2021-02-03'), false);
+---- ok
+-STATEMENT MATCH (:N)-[r:R]->(:N) RETURN count(*);
+---- 1
+1005
+-RELOADDB
+-STATEMENT MATCH (:N)-[r:R]->(:N) RETURN count(*);
+---- 1
+1005
+-STATEMENT MATCH (a:N)-[r:R]->(b:N) WHERE NOT r.b RETURN a.id, b.id, r.s, r.l, r.a, r.st, r.m, r.d ORDER BY a.id;
+---- 5
+1|3||[1,2,3]|[1,7]|{x: 1, y: [café,1]}|{a=1, b=2}|2021-02-03
+60001|60003|Zürich 60001|[60001,60002,60003]|[60001,7]|{x: 60001, y: [café,60001]}|{a=60001, b=2}|2021-02-03
+120001|120003|Zürich 120001|[120001,120002,120003]|[120001,7]|{x: 120001, y: [café,120001]}|{a=120001, b=2}|2021-02-03
+180001|180003|Zürich 180001|[180001,180002,180003]|[180001,7]|{x: 180001, y: [café,180001]}|{a=180001, b=2}|2021-02-03
+240001|240003|Zürich 240001|[240001,240002,240003]|[240001,7]|{x: 240001, y: [café,240001]}|{a=240001, b=2}|2021-02-03
+-STATEMENT MATCH (a:N)<-[r:R]-(b:N) WHERE NOT r.b RETURN count(*), sum(a.id - b.id);
+---- 1
+5|10
+-STATEMENT CHECKPOINT;
+---- ok
+-STATEMENT MATCH (a:N)-[r:R]->(b:N) WHERE NOT r.b RETURN count(*), min(r.s), max(r.s), sum(r.st.x);
+---- 1
+5|Zürich 120001|Zürich 60001|600005
+
+-CASE LoggedCopyWithoutAutoCheckpointSurvivesReopen
+-STATEMENT CALL force_checkpoint_on_close=false;
+---- ok
+-STATEMENT CREATE NODE TABLE N(id INT64 PRIMARY KEY);
+---- ok
+-STATEMENT CREATE REL TABLE R(FROM N TO N, w INT64);
+---- ok
+-STATEMENT COPY N FROM (UNWIND range(1, 100) AS i RETURN i);
+---- ok
+-STATEMENT COPY R FROM (UNWIND range(1, 50) AS i RETURN i, i + 1, i);
+---- ok
+-STATEMENT CALL auto_checkpoint=false;
+---- ok
+-STATEMENT COPY R FROM (UNWIND range(1, 50) AS i RETURN i, i + 2, 100 + i);
+---- ok
+-RELOADDB
+-STATEMENT MATCH (:N)-[r:R]->(:N) RETURN count(*), sum(r.w);
+---- 1
+100|7550
+
+-CASE LoggedCopySkipsRowsWithErrors
+-STATEMENT CALL force_checkpoint_on_close=false;
+---- ok
+-STATEMENT CREATE NODE TABLE N(id INT64 PRIMARY KEY);
+---- ok
+-STATEMENT CREATE REL TABLE R(FROM N TO N, w INT64);
+---- ok
+-STATEMENT COPY N FROM (UNWIND range(1, 100) AS i RETURN i);
+---- ok
+-STATEMENT COPY R FROM (UNWIND range(1, 50) AS i RETURN i, i + 1, i);
+---- ok
+-STATEMENT COPY (UNWIND range(91, 110) AS i RETURN i, i - 1, i * 1) TO "${DATABASE_PATH}_rels.csv";
+---- ok
+-STATEMENT COPY R FROM "${DATABASE_PATH}_rels.csv" (ignore_errors=true);
+---- 2
+10 tuples have been copied to the R table.
+10 warnings encountered during copy. Use 'CALL show_warnings() RETURN *' to view the actual warnings. Query ID: 6
+-RELOADDB
+-STATEMENT MATCH (a:N)-[r:R]->(b:N) RETURN count(*), sum(r.w), sum(a.id - b.id);
+---- 1
+60|2230|-40
+
+# The new nodes are not in the WAL, so logging the rels alone would leave them without nodes.
+-CASE CopyBetweenUnloggedNodesIsNotLogged
+-STATEMENT CALL force_checkpoint_on_close=false;
+---- ok
+-STATEMENT CREATE NODE TABLE N(id INT64 PRIMARY KEY);
+---- ok
+-STATEMENT CREATE REL TABLE R(FROM N TO N, w INT64);
+---- ok
+-STATEMENT COPY N FROM (UNWIND range(1, 100) AS i RETURN i);
+---- ok
+-STATEMENT COPY R FROM (UNWIND range(1, 50) AS i RETURN i, i + 1, i);
+---- ok
+-STATEMENT CALL auto_checkpoint=false;
+---- ok
+-STATEMENT COPY N FROM (UNWIND range(101, 110) AS i RETURN i);
+---- ok
+-STATEMENT COPY R FROM (UNWIND range(101, 109) AS i RETURN i, i + 1, i);
+---- ok
+-STATEMENT MATCH ()-[r:R]->() RETURN count(*);
+---- 1
+59
+-RELOADDB
+-STATEMENT MATCH (n:N) RETURN count(*);
+---- 1
+100
+-STATEMENT MATCH ()-[r:R]->() RETURN count(*);
+---- 1
+50
+
+-CASE CopyAfterUnloggedNodesCheckpointsOnceEnabledAgain
+-STATEMENT CALL force_checkpoint_on_close=false;
+---- ok
+-STATEMENT CREATE NODE TABLE N(id INT64 PRIMARY KEY);
+---- ok
+-STATEMENT CREATE REL TABLE R(FROM N TO N, w INT64);
+---- ok
+-STATEMENT COPY N FROM (UNWIND range(1, 100) AS i RETURN i);
+---- ok
+-STATEMENT COPY R FROM (UNWIND range(1, 50) AS i RETURN i, i + 1, i);
+---- ok
+-STATEMENT CALL auto_checkpoint=false;
+---- ok
+-STATEMENT COPY N FROM (UNWIND range(101, 110) AS i RETURN i);
+---- ok
+-STATEMENT CALL auto_checkpoint=true;
+---- ok
+-STATEMENT COPY R FROM (UNWIND range(101, 109) AS i RETURN i, i + 1, i);
+---- ok
+-RELOADDB
+-STATEMENT MATCH (n:N) RETURN count(*);
+---- 1
+110
+-STATEMENT MATCH (a:N)-[r:R]->(b:N) RETURN count(*), sum(r.w);
+---- 1
+59|2220
+
+-CASE LoggedAndDirectCopiesInOneTransaction
+-STATEMENT CALL force_checkpoint_on_close=false;
+---- ok
+-STATEMENT CREATE NODE TABLE N(id INT64 PRIMARY KEY);
+---- ok
+-STATEMENT CREATE REL TABLE R(FROM N TO N, w INT64);
+---- ok
+-STATEMENT COPY N FROM (UNWIND range(1, 100) AS i RETURN i);
+---- ok
+-STATEMENT COPY R FROM (UNWIND range(1, 50) AS i RETURN i, i + 1, i);
+---- ok
+-STATEMENT BEGIN TRANSACTION;
+---- ok
+-STATEMENT COPY R FROM (UNWIND range(1, 10) AS i RETURN i, i + 2, 1000);
+---- ok
+-STATEMENT CALL checkpoint_threshold=0;
+---- ok
+-STATEMENT COPY R FROM (UNWIND range(1, 10) AS i RETURN i, i + 3, 2000);
+---- ok
+-STATEMENT CALL checkpoint_threshold=16777216;
+---- ok
+-STATEMENT COPY R FROM (UNWIND range(1, 10) AS i RETURN i, i + 4, 3000);
+---- ok
+-STATEMENT COMMIT;
+---- ok
+-STATEMENT COPY R FROM (UNWIND range(1, 10) AS i RETURN i, i + 5, 4000);
+---- ok
+-STATEMENT MATCH ()-[r:R]->() RETURN count(*), count(DISTINCT id(r)), sum(r.w);
+---- 1
+90|90|101275
+-RELOADDB
+-STATEMENT MATCH ()-[r:R]->() RETURN count(*), count(DISTINCT id(r)), sum(r.w);
+---- 1
+90|90|101275
+-STATEMENT MATCH ()<-[r:R]-() RETURN count(*), count(DISTINCT id(r)), sum(r.w);
+---- 1
+90|90|101275
+
+-CASE LoggedCopyChecksBothDirectionsAndUniqueProperties
+-STATEMENT CREATE NODE TABLE N(id INT64 PRIMARY KEY);
+---- ok
+-STATEMENT CREATE REL TABLE R(FROM N TO N, tag STRING, ONE_ONE);
+---- ok
+-STATEMENT CREATE CONSTRAINT r_tag FOR ()-[r:R]-() REQUIRE r.tag IS UNIQUE;
+---- ok
+-STATEMENT COPY N FROM (UNWIND range(1, 100) AS i RETURN i);
+---- ok
+-STATEMENT COPY R FROM (UNWIND range(1, 50) AS i RETURN i, i + 1, CAST(i AS STRING));
+---- ok
+-STATEMENT COPY R FROM (UNWIND [60] AS i RETURN i, 51, 'a');
+---- error
+Runtime exception: Node(nodeOffset: 50) has more than one neighbour in table R in the bwd direction, which violates the rel multiplicity constraint.
+-STATEMENT COPY R FROM (UNWIND [60, 61] AS i RETURN i, i + 1, CAST(i - 59 AS STRING));
+---- error(regex)
+.*[Uu]nique.*
+-STATEMENT COPY R FROM (UNWIND [60, 61] AS i RETURN i, i + 1, 'a' + CAST(i AS STRING));
+---- ok
+-STATEMENT MATCH ()-[r:R]->() RETURN count(*);
+---- 1
+52
+
+-CASE LoggedCopyRollback
+-STATEMENT CREATE NODE TABLE N(id INT64 PRIMARY KEY);
+---- ok
+-STATEMENT CREATE REL TABLE R(FROM N TO N, w INT64);
+---- ok
+-STATEMENT COPY N FROM (UNWIND range(1, 100) AS i RETURN i);
+---- ok
+-STATEMENT COPY R FROM (UNWIND range(1, 50) AS i RETURN i, i + 1, i);
+---- ok
+-STATEMENT BEGIN TRANSACTION;
+---- ok
+-STATEMENT COPY R FROM (UNWIND range(1, 50) AS i RETURN i, i + 2, 100 + i);
+---- 1
+50 tuples have been copied to the R table.
+-STATEMENT MATCH (:N)-[r:R]->(:N) RETURN count(*);
+---- 1
+100
+-STATEMENT ROLLBACK;
+---- ok
+-STATEMENT MATCH (:N)-[r:R]->(:N) RETURN count(*), sum(r.w);
+---- 1
+50|1275
+
+-CASE LoggedCopyChecksRowsThatAreInTheTable
+-STATEMENT CREATE NODE TABLE N(id INT64 PRIMARY KEY);
+---- ok
+-STATEMENT CREATE REL TABLE R(FROM N TO N, MANY_ONE);
+---- ok
+-STATEMENT COPY N FROM (UNWIND range(1, 100) AS i RETURN i);
+---- ok
+-STATEMENT COPY R FROM (UNWIND range(1, 50) AS i RETURN i, i + 1);
+---- ok
+-STATEMENT COPY R FROM (UNWIND range(50, 60) AS i RETURN i, i + 2);
+---- error
+Runtime exception: Node(nodeOffset: 49) has more than one neighbour in table R in the fwd direction, which violates the rel multiplicity constraint.
+-STATEMENT MATCH (:N)-[r:R]->(:N) RETURN count(*);
+---- 1
+50
+-STATEMENT COPY R FROM (UNWIND range(51, 60) AS i RETURN i, i + 2);
+---- ok
+-STATEMENT MATCH (:N)-[r:R]->(:N) RETURN count(*);
+---- 1
+60
+
+-CASE CopyIgnoringErrorsBetweenNodesOfTheSameTransaction
+-STATEMENT CREATE NODE TABLE N(id INT64 PRIMARY KEY);
+---- ok
+-STATEMENT CREATE REL TABLE R(FROM N TO N, w INT64);
+---- ok
+-STATEMENT COPY (UNWIND range(1, 9) AS i RETURN i, i + 1, i * 1) TO "${DATABASE_PATH}_rels.csv";
+---- ok
+-STATEMENT BEGIN TRANSACTION;
+---- ok
+-STATEMENT UNWIND range(1, 10) AS i CREATE (:N {id: i});
+---- ok
+-STATEMENT COPY R FROM "${DATABASE_PATH}_rels.csv" (ignore_errors=true);
+---- ok
+-STATEMENT COMMIT;
+---- ok
+-STATEMENT MATCH (a:N)-[r:R]->(b:N) RETURN count(*), sum(r.w), sum(b.id - a.id);
+---- 1
+9|45|9

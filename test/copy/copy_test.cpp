@@ -437,6 +437,42 @@ TEST_F(CopyTest, RelCopyMultiPageUncheckpointedScan) {
     ASSERT_EQ(tuple->getValue(1)->getValue<int64_t>(), 500500);
 }
 
+TEST_F(CopyTest, RelCopyIsLoggedOnlyWithinCheckpointThreshold) {
+    if (inMemMode) {
+        GTEST_SKIP();
+    }
+    createDBAndConn();
+    const auto run = [&](const std::string& query) {
+        auto result = conn->query(query);
+        ASSERT_TRUE(result->isSuccess()) << query << ": " << result->getErrorMessage();
+    };
+    const auto walSize = [&] {
+        const auto path = databasePath + ".wal";
+        return std::filesystem::exists(path) ? std::filesystem::file_size(path) : 0;
+    };
+    run("CREATE NODE TABLE N(id INT64 PRIMARY KEY)");
+    run("CREATE REL TABLE R(FROM N TO N, j JSON, l INT64[])");
+    run("COPY N FROM (UNWIND range(1, 100) AS i RETURN i)");
+    run("COPY R FROM (UNWIND range(1, 10) AS i RETURN i, i + 1, CAST('1' AS JSON), [i])");
+    EXPECT_EQ(walSize(), 0);
+    run("COPY R FROM (UNWIND range(1, 10) AS i RETURN i, i + 1, CAST('1' AS JSON), [i])");
+    EXPECT_GT(walSize(), 0);
+
+    // Few rows, but larger than the threshold. Without automatic checkpoints, the WAL would keep
+    // them if they were logged.
+    run("CALL checkpoint_threshold=1000000");
+    run("CALL auto_checkpoint=false");
+    for (const std::string values : {"CAST('\"' + repeat('a', 100000) + '\"' AS JSON), [i]",
+             "CAST('1' AS JSON), range(1, 10000)"}) {
+        run("CHECKPOINT");
+        run("COPY R FROM (UNWIND range(1, 20) AS i RETURN i, i + 1, " + values + ")");
+        EXPECT_LT(walSize(), 1000) << values;
+    }
+    auto result = conn->query("MATCH ()-[r:R]->() RETURN count(*)");
+    ASSERT_TRUE(result->isSuccess()) << result->getErrorMessage();
+    EXPECT_EQ(result->getNext()->getValue(0)->getValue<int64_t>(), 60);
+}
+
 TEST_F(CopyTest, RelCopyMultiPageFloatUncheckpointedScan) {
     createDBAndConn();
     auto result = conn->query("CALL force_checkpoint_on_close=false");

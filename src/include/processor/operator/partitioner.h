@@ -48,6 +48,8 @@ struct CopyPartitionerSharedState : public PartitionerSharedState {
 
     std::vector<std::unique_ptr<PartitioningBuffer>> partitioningBuffers;
     std::atomic<common::row_idx_t> numLocalRowsInserted{0};
+    // The next free rel offset when the COPY started.
+    common::offset_t firstRelOffset = 0;
 
     void initialize(const common::logical_type_vec_t& columnTypes, common::idx_t numPartitioners,
         const main::ClientContext* clientContext) override;
@@ -102,22 +104,27 @@ struct PartitionerDataInfo {
     std::vector<common::LogicalType> columnTypes;
     evaluator::evaluator_vector_t columnEvaluators;
     std::vector<common::ColumnEvaluateType> evaluateTypes;
+    // The warning columns come last and are not part of the table.
+    common::idx_t numWarningColumns;
+    bool isNativeTable;
 
     PartitionerDataInfo(std::string tableName, std::string fromTableName, std::string toTableName,
         std::vector<common::LogicalType> columnTypes,
         std::vector<std::unique_ptr<evaluator::ExpressionEvaluator>> columnEvaluators,
-        std::vector<common::ColumnEvaluateType> evaluateTypes)
+        std::vector<common::ColumnEvaluateType> evaluateTypes, common::idx_t numWarningColumns,
+        bool isNativeTable)
         : tableName{std::move(tableName)}, fromTableName{std::move(fromTableName)},
           toTableName{std::move(toTableName)}, columnTypes{std::move(columnTypes)},
-          columnEvaluators{std::move(columnEvaluators)}, evaluateTypes{std::move(evaluateTypes)} {}
+          columnEvaluators{std::move(columnEvaluators)}, evaluateTypes{std::move(evaluateTypes)},
+          numWarningColumns{numWarningColumns}, isNativeTable{isNativeTable} {}
     EXPLICIT_COPY_DEFAULT_MOVE(PartitionerDataInfo);
 
 private:
     PartitionerDataInfo(const PartitionerDataInfo& other)
         : tableName{other.tableName}, fromTableName{other.fromTableName},
           toTableName{other.toTableName}, columnTypes{common::LogicalType::copy(other.columnTypes)},
-          columnEvaluators{copyVector(other.columnEvaluators)}, evaluateTypes{other.evaluateTypes} {
-    }
+          columnEvaluators{copyVector(other.columnEvaluators)}, evaluateTypes{other.evaluateTypes},
+          numWarningColumns{other.numWarningColumns}, isNativeTable{other.isNativeTable} {}
 };
 
 struct PartitionerInfo {
@@ -164,6 +171,7 @@ public:
     void initGlobalStateInternal(ExecutionContext* context) override;
     void initLocalStateInternal(ResultSet* resultSet, ExecutionContext* context) override;
     void executeInternal(ExecutionContext* context) override;
+    void finalizeInternal(ExecutionContext* context) override;
 
     std::shared_ptr<CopyPartitionerSharedState> getSharedState() { return sharedState; }
 
@@ -186,6 +194,8 @@ private:
     //  generalized to resultSet later if needed.
     void copyDataToPartitions(storage::MemoryManager& memoryManager,
         common::partition_idx_t partitioningIdx, const common::DataChunk& chunkToCopyFrom) const;
+    bool shouldLogRows(const main::ClientContext& context) const;
+    void insertRowsThroughWAL(ExecutionContext* context) const;
 
 private:
     PartitionerDataInfo dataInfo;

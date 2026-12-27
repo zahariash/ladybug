@@ -58,6 +58,12 @@ public:
 
     void checkpoint(main::ClientContext& clientContext);
 
+    // Whether a COPY may have written rows since the last checkpoint that are not in the WAL. Rows
+    // logged after them may refer to them, so replaying those alone would leave rels without nodes.
+    // A COPY sets this before it writes, and it stays set if the COPY is rolled back.
+    bool hasUnloggedRows() const { return unloggedRows.load(std::memory_order_acquire); }
+    void setHasUnloggedRows() { unloggedRows.store(true, std::memory_order_release); }
+
     // Minimum start timestamp over all currently open transactions (the snapshot horizon
     // that checkpoint retention must preserve). Returns INVALID_TRANSACTION when no
     // transaction is open. Brief lock acquisition.
@@ -192,6 +198,7 @@ private:
     // Atomic counter tracking active write/recovery transactions so the checkpoint drain loop
     // can poll without holding mtxForSerializingPublicFunctionCalls.
     std::atomic<uint32_t> activeWriteTransactionCount{0};
+    std::atomic<bool> unloggedRows{false};
     std::atomic<uint32_t> committingWriteTransactionCount{0};
     uint64_t checkpointWaitTimeoutInMicros = common::DEFAULT_CHECKPOINT_WAIT_TIMEOUT_IN_MICROS;
 

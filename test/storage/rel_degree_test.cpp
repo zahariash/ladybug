@@ -169,6 +169,8 @@ TEST_F(RelDegreeTest, AppendDoesNotChangePinnedIndex) {
     run("CREATE REL TABLE R(FROM N TO N);");
     run("UNWIND range(0, 9) AS i CREATE (:N {id: i});");
     run("MATCH (a:N {id: 0}), (b:N {id: 1}) CREATE (a)-[:R]->(b);");
+    // Keep the small COPY from being logged instead of written to the table directly.
+    run("CALL checkpoint_threshold=0;");
     auto writer = std::make_unique<main::Connection>(database.get());
     auto write = [&](const std::string& query) {
         auto result = writer->query(query);
@@ -238,6 +240,8 @@ TEST_F(RelDegreeTest, ReaderBeforeCopyDoesNotCountIt) {
     run("CREATE REL TABLE R(FROM N TO N);");
     run("UNWIND range(0, 139999) AS i CREATE (:N {id: i});");
     run("CHECKPOINT;");
+    // Keep the small COPYs below from being logged instead of written to the table directly.
+    run("CALL checkpoint_threshold=0;");
     auto writer = std::make_unique<main::Connection>(database.get());
     auto copy = [&](const std::string& source) {
         auto result = writer->query("COPY R FROM (" + source + ");");
@@ -320,6 +324,8 @@ TEST_F(RelDegreeTest, CopyDoesNotRetainIndexesForEmptyPartitions) {
     run("COPY N FROM (UNWIND range(0, 262143) AS i RETURN i);");
     run("COPY R FROM (UNWIND [0, 131072] AS i RETURN i, i);");
 
+    // Keep the small COPYs below from being logged instead of written to the table directly.
+    run("CALL checkpoint_threshold=0;");
     // The second partition already has persistent rels, but this COPY has no rows for it.
     // Both directions must leave it without a CSR index after checkpoint.
     run("COPY R FROM (RETURN 0, 0);");
@@ -346,6 +352,20 @@ TEST_F(RelDegreeTest, CopyDoesNotRetainIndexesForEmptyPartitions) {
     checkDegrees();
 }
 
+TEST_F(RelDegreeTest, RelOffsetsAreReturnedOnlyFromTheEnd) {
+    run("CREATE NODE TABLE N(id INT64, PRIMARY KEY(id));");
+    run("CREATE REL TABLE R(FROM N TO N);");
+    run("BEGIN TRANSACTION;");
+    auto& table = relTable();
+    const auto first = table.reserveRelOffsets(5);
+    table.returnRelOffsets(first, 5);
+    EXPECT_EQ(table.reserveRelOffsets(5), first);
+    EXPECT_EQ(table.reserveRelOffsets(3), first + 5);
+    table.returnRelOffsets(first, 5);
+    EXPECT_EQ(table.reserveRelOffsets(1), first + 8);
+    run("ROLLBACK;");
+}
+
 TEST_F(RelDegreeTest, SparseCopyLeavesUntouchedNodeListsUnallocated) {
     if (inMemMode) {
         GTEST_SKIP();
@@ -356,6 +376,8 @@ TEST_F(RelDegreeTest, SparseCopyLeavesUntouchedNodeListsUnallocated) {
     run("UNWIND range(0, 9) AS i CREATE (:N {id: i});");
     run("MATCH (a:N {id: 0}), (b:N {id: 0}) CREATE (a)-[:R]->(b);");
     run("CHECKPOINT;");
+    // Keep the small COPY from being logged instead of written to the table directly.
+    run("CALL checkpoint_threshold=0;");
     run("COPY R FROM (RETURN 1, 1);");
 
     run("BEGIN TRANSACTION READ ONLY;");
