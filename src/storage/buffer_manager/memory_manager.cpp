@@ -10,6 +10,9 @@
 #include "main/database.h"
 #include "storage/buffer_manager/buffer_manager.h"
 #include "storage/file_handle.h"
+#if defined(__GLIBC__)
+#include <malloc.h>
+#endif
 
 using namespace lbug::common;
 
@@ -77,6 +80,9 @@ std::span<uint8_t> MemoryManager::mallocBuffer(bool initializeToZero, uint64_t s
     } else {
         buffer = malloc(size);
     }
+    auto freed = freedMemory.load();
+    while (!freedMemory.compare_exchange_weak(freed, freed - std::min(freed, size))) {}
+    returnFreedMemoryIfNecessary();
     return std::span(static_cast<uint8_t*>(buffer), size);
 }
 
@@ -197,6 +203,9 @@ void MemoryManager::reallocateBuffer(std::unique_ptr<MemoryBuffer>& buffer, bool
             "Unable to allocate memory! The buffer pool is full and no memory could be freed!");
     }
     bm->nonEvictableMemory += delta;
+    if (newPtr != oldPtr) {
+        freedMemory += oldSize;
+    }
     buffer = std::make_unique<MemoryBuffer>(this, INVALID_PAGE_IDX, static_cast<uint8_t*>(newPtr),
         newSize);
     if (initializeToZero || newSize > oldSize) {
@@ -207,9 +216,28 @@ void MemoryManager::reallocateBuffer(std::unique_ptr<MemoryBuffer>& buffer, bool
 void MemoryManager::freeBlock(page_idx_t pageIdx, std::span<uint8_t> buffer) {
     if (pageIdx == INVALID_PAGE_IDX) {
         std::free(buffer.data());
+        freedMemory += buffer.size();
+        returnFreedMemoryIfNecessary();
     } else {
         bm->unpin(*fh, pageIdx);
     }
+}
+
+void MemoryManager::returnFreedMemoryIfNecessary() {
+    const auto limit = bm->getMemoryLimit();
+    const auto freed = freedMemory.load();
+    // Not for small amounts, since the call takes a while.
+    if (freed > std::max<uint64_t>(limit / 16, 64 * 1024 * 1024) &&
+        bm->getUsedMemory() + freed > limit && freedMemory.exchange(0) > 0) {
+        returnFreedMemoryToSystem();
+    }
+}
+
+void MemoryManager::returnFreedMemoryToSystem() {
+    freedMemory = 0;
+#if defined(__GLIBC__)
+    malloc_trim(0 /* pad */);
+#endif
 }
 
 void MemoryManager::updateUsedMemoryForFreedBlock(page_idx_t pageIdx, std::span<uint8_t> buffer) {

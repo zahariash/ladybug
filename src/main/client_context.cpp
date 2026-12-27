@@ -66,6 +66,9 @@ namespace lbug {
 namespace main {
 
 namespace {
+// Returning memory takes up to a few hundred milliseconds, too much after a small COPY.
+constexpr double MIN_COPY_TIME_TO_RETURN_MEMORY_MS = 1000;
+
 // Resets useInternalCatalogEntry on scope exit, including when binding throws.
 // The flag is set while binding internal statements (e.g. extension rewrite funcs)
 // and is consumed by later binds within the same top-level call; it must never
@@ -1136,6 +1139,12 @@ std::unique_ptr<QueryResult> ClientContext::executeNoLock(PreparedStatement* pre
     const auto memoryManager = storage::MemoryManager::Get(*this);
     memoryManager->getBufferManager()->getSpillerOrSkip([](auto& spiller) { spiller.clearFile(); });
     executingTimer.stop();
+    if (preparedStatement->getStatementType() == StatementType::COPY_FROM &&
+        executingTimer.getElapsedTimeMS() > MIN_COPY_TIME_TO_RETURN_MEMORY_MS) {
+        executingTimer.start();
+        memoryManager->returnFreedMemoryToSystem();
+        executingTimer.stop();
+    }
     result->setColumnNames(cachedStatement->getColumnNames());
     result->setColumnTypes(cachedStatement->getColumnTypes());
     auto summary = std::make_unique<QuerySummary>(preparedStatement->preparedSummary);
