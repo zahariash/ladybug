@@ -1,3 +1,5 @@
+#include <algorithm>
+
 #include "common/serializer/buffer_reader.h"
 #include "common/serializer/buffer_writer.h"
 #include "common/serializer/serializer.h"
@@ -259,6 +261,10 @@ void ArtPrimaryKeyIndex::loadTree(READER& reader, Node& node) {
         node.overflowOffsets->reserve(numOffsets - 1);
         for (auto i = 1u; i < numOffsets; ++i) {
             node.overflowOffsets->push_back(readArtVarUint(reader));
+        }
+        // Files written by 0.24.1 and older hold them in insertion order.
+        if (!std::is_sorted(node.overflowOffsets->begin(), node.overflowOffsets->end())) {
+            std::sort(node.overflowOffsets->begin(), node.overflowOffsets->end());
         }
     }
     const auto numChildren = readArtVarUint(reader);
