@@ -132,8 +132,8 @@ void InMemHashIndex<T>::splitSlot() {
                 indexHeader.incrementNextSplitSlotId();
                 return;
             }
-            const auto& entry = originalSlot.slot->entries[entryPos];
-            const auto& hash = this->hashStored(originalSlot.slot->entries[entryPos].key);
+            auto& entry = originalSlot.slot->entries[entryPos];
+            const auto hash = this->hashStored(entry.key);
             const auto fingerprint = HashIndexUtils::getFingerprintForHash(hash);
             const auto newSlotId = hash & indexHeader.higherLevelHashMask;
             if (newSlotId != indexHeader.nextSplitSlotId) {
@@ -144,7 +144,7 @@ void InMemHashIndex<T>::splitSlot() {
                     DASSERT(hadNextSlot);
                     newSlotPos = 0;
                 }
-                newSlot.slot->entries[newSlotPos] = entry;
+                newSlot.slot->entries[newSlotPos] = std::move(entry);
                 newSlot.slot->header.setEntryValid(newSlotPos, fingerprint);
                 originalSlot.slot->header.setEntryInvalid(entryPos);
                 newSlotPos++;
@@ -162,7 +162,7 @@ void InMemHashIndex<T>::splitSlot() {
                         DASSERT(hadNextSlot);
                     }
                 }
-                originalSlotForInsert.slot->entries[entryPosToInsert] = entry;
+                originalSlotForInsert.slot->entries[entryPosToInsert] = std::move(entry);
                 originalSlotForInsert.slot->header.setEntryValid(entryPosToInsert, fingerprint);
                 originalSlot.slot->header.setEntryInvalid(entryPos);
             }

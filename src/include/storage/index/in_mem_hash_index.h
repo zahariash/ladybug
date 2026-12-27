@@ -201,7 +201,7 @@ public:
                 *deletedPos != newIter.slot->header.numEntries() - 1) {
                 DASSERT(newIter.slot->header.numEntries() > 0);
                 auto lastEntryPos = newIter.slot->header.numEntries() - 1;
-                iter.slot->entries[*deletedPos] = newIter.slot->entries[lastEntryPos];
+                iter.slot->entries[*deletedPos] = std::move(newIter.slot->entries[lastEntryPos]);
                 iter.slot->header.setEntryValid(*deletedPos,
                     newIter.slot->header.fingerprints[lastEntryPos]);
                 newIter.slot->header.setEntryInvalid(lastEntryPos);
