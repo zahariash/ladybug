@@ -202,20 +202,27 @@ void TaskScheduler::runWorkerThread() {
     while (true) {
         // Warning: Threads acquire a global lock (using taskSchedulerMutex) right before
         // deregistering themselves from a task (and they immediately register themselves for
-        // another task without releasing the lock). This acquire-right-before-deregistering ensures
-        // that all writes that were done by threads in Task_j happen before a Task_{j+1} which
-        // depends on Task_j can start. That's because before Task_{j+1} can start, each thread T_i
-        // working on Task_j will need to deregister itself using the global lock. Therefore, by the
-        // time any thread gets to start on Task_{j+1}, all writes made to Task_j by T_i will become
-        // globally visible because T_i grabbed the global lock before deregistering (and without
-        // T_i deregistering Task_{j+1} cannot start).
+        // another task without releasing the lock, except that the last thread of a task releases
+        // it while it runs finalize()). This acquire-right-before-deregistering ensures that all
+        // writes that were done by threads in Task_j happen before a Task_{j+1} which depends on
+        // Task_j can start. That's because before Task_{j+1} can start, each thread T_i working on
+        // Task_j will need to deregister itself using the global lock. Therefore, by the time any
+        // thread gets to start on Task_{j+1}, all writes made to Task_j by T_i will become globally
+        // visible because T_i grabbed the global lock before deregistering (and without T_i
+        // deregistering Task_{j+1} cannot start).
         lck.lock();
         if (scheduledTask != nullptr) {
             if (exceptionPtr != nullptr) {
                 scheduledTask->task->setException(exceptionPtr);
                 exceptionPtr = nullptr;
             }
-            scheduledTask->task->deRegisterThreadAndFinalizeTask();
+            if (scheduledTask->task->deRegisterThread()) {
+                // Other queries need the lock to get a thread or give one back.
+                lck.unlock();
+                scheduledTask->task->runFinalize();
+                lck.lock();
+                scheduledTask->task->complete();
+            }
             scheduledTask = nullptr;
             numBusyThreads--;
         }

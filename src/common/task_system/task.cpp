@@ -12,19 +12,42 @@ bool Task::registerThread() {
     return false;
 }
 
-void Task::deRegisterThreadAndFinalizeTask() {
+bool Task::deRegisterThread() {
     lock_t lck{taskMtx};
     ++numThreadsFinished;
-    if (!hasExceptionNoLock() && isCompletedNoLock()) {
-        try {
-            finalize();
-        } catch (std::exception& e) {
-            setExceptionNoLock(std::current_exception());
-        }
+    if (!isCompletedNoLock()) {
+        return false;
     }
-    if (isCompletedNoLock()) {
-        lck.unlock();
-        cv.notify_all();
+    // Count the finalizer as one more registered thread: without it the task would already be
+    // completed, and the waiting thread could free what finalize() uses. No other thread can
+    // register any more, because numThreadsFinished > 0.
+    ++numThreadsRegistered;
+    return true;
+}
+
+void Task::runFinalize() {
+    if (hasException()) {
+        return;
+    }
+    try {
+        finalize();
+    } catch (std::exception& e) {
+        setException(std::current_exception());
+    }
+}
+
+void Task::complete() {
+    {
+        lock_t lck{taskMtx};
+        ++numThreadsFinished;
+    }
+    cv.notify_all();
+}
+
+void Task::deRegisterThreadAndFinalizeTask() {
+    if (deRegisterThread()) {
+        runFinalize();
+        complete();
     }
 }
 
