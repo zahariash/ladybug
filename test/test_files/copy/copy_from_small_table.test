@@ -1,0 +1,102 @@
+-DATASET CSV empty
+
+--
+
+# A table with fewer node groups than threads is read in parts by several threads.
+-CASE CopyFromSmallTable
+-STATEMENT CALL THREADS=4;
+---- ok
+-STATEMENT CREATE NODE TABLE A(id INT64 PRIMARY KEY, name STRING);
+---- ok
+-STATEMENT COPY A FROM (UNWIND range(0, 19999) AS i RETURN i, 'a' + CAST(i % 7 AS STRING));
+---- ok
+-STATEMENT CHECKPOINT;
+---- ok
+-STATEMENT MATCH (a:A) WHERE a.id < 5000 OR a.id % 10 = 3 DELETE a;
+---- ok
+-STATEMENT MATCH (a:A) WHERE a.id % 10 = 4 SET a.name = 'changed';
+---- ok
+-LOG NodeTable
+-STATEMENT CREATE NODE TABLE B(id INT64 PRIMARY KEY, name STRING);
+---- ok
+-STATEMENT COPY B FROM (MATCH (a:A) RETURN a.id, a.name);
+---- ok
+-STATEMENT MATCH (b:B) RETURN count(*), min(b.id), sum(b.id), sum(CASE WHEN b.name = 'changed' THEN 1 ELSE 0 END);
+---- 1
+13500|5000|168745500|1500
+-LOG MaterializedQuery
+-STATEMENT CREATE NODE TABLE C(id SERIAL PRIMARY KEY, ref INT64);
+---- ok
+-STATEMENT COPY C FROM (MATCH (a:A) WITH a.id AS id UNWIND [1, 2] AS x RETURN id * x);
+---- ok
+-STATEMENT MATCH (c:C) RETURN count(*), sum(c.ref);
+---- 1
+27000|506236500
+-LOG RelTable
+-STATEMENT CREATE REL TABLE R(FROM A TO B);
+---- ok
+-STATEMENT COPY R FROM (MATCH (a:A) RETURN a.id, a.id);
+---- ok
+-STATEMENT MATCH (a:A)-[:R]->(b:B) RETURN count(*), count(DISTINCT a.id), sum(b.id);
+---- 1
+13500|13500|168745500
+-LOG DuplicatedKeys
+-STATEMENT CREATE NODE TABLE E(id INT64 PRIMARY KEY);
+---- ok
+-STATEMENT COPY E FROM (MATCH (a:A) WITH a.id AS id UNWIND [1, 1] AS x RETURN id * x) (IGNORE_ERRORS=true);
+---- ok
+-STATEMENT MATCH (e:E) RETURN count(*), sum(e.id);
+---- 1
+13500|168745500
+-LOG OtherSettings
+-STATEMENT CALL enable_sub_node_group_morsels='WRITES';
+---- ok
+-STATEMENT CREATE NODE TABLE W(id SERIAL PRIMARY KEY, ref INT64);
+---- ok
+-STATEMENT COPY W FROM (MATCH (a:A) WITH a.id AS id UNWIND [1, 2] AS x RETURN id * x);
+---- ok
+-STATEMENT CALL enable_sub_node_group_morsels='NONE';
+---- ok
+-STATEMENT COPY W FROM (MATCH (a:A) WITH a.id AS id UNWIND [1, 2] AS x RETURN id * x);
+---- ok
+-STATEMENT CALL enable_sub_node_group_morsels='READS';
+---- ok
+-STATEMENT MATCH (w:W) RETURN count(*), sum(w.ref);
+---- 1
+54000|1012473000
+-LOG RowsOfTheOwnTransaction
+-STATEMENT BEGIN TRANSACTION;
+---- ok
+-STATEMENT CREATE (:A {id: -1, name: 'new'});
+---- ok
+-STATEMENT MATCH (a:A) WHERE a.id = 6000 SET a.name = 'changed';
+---- ok
+-STATEMENT MATCH (a:A) WHERE a.id = 6001 DETACH DELETE a;
+---- ok
+-STATEMENT CREATE NODE TABLE D(id SERIAL PRIMARY KEY, ref INT64, name STRING);
+---- ok
+-STATEMENT COPY D FROM (MATCH (a:A) WITH a.id AS id, a.name AS name UNWIND [1, 2] AS x RETURN id * x, name);
+---- ok
+-STATEMENT COMMIT;
+---- ok
+-STATEMENT MATCH (d:D) RETURN count(*), sum(d.ref), sum(CASE WHEN d.name = 'changed' THEN 1 ELSE 0 END);
+---- 1
+27000|506218494|3002
+
+# The written table is also read, and more rows are written than a node group holds.
+-CASE CopyReadsTheWrittenTable
+-STATEMENT CALL THREADS=4;
+---- ok
+-STATEMENT CREATE NODE TABLE A(id INT64 PRIMARY KEY);
+---- ok
+-STATEMENT CREATE NODE TABLE B(id INT64 PRIMARY KEY);
+---- ok
+-STATEMENT COPY A FROM (UNWIND range(0, 39999) AS i RETURN i);
+---- ok
+-STATEMENT COPY B FROM (UNWIND range(40000, 79999) AS i RETURN i);
+---- ok
+-STATEMENT COPY B FROM (MATCH (n:A:B) WITH n.id AS id UNWIND [1, 2] AS x RETURN id + x * 1000000);
+---- ok
+-STATEMENT MATCH (b:B) RETURN count(*), count(DISTINCT b.id), max(b.id);
+---- 1
+200000|200000|2079999

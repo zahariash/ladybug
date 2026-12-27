@@ -115,9 +115,10 @@ void ScanNodeTableSharedState::initialize(const transaction::Transaction* transa
     // mostly serial, because those pipelines can only draw parallelism from this scan's
     // morsels. Split each node group into smaller row-range morsels instead.
     auto numMorsels = numCommittedNodeGroups;
+    const auto isWrite = transaction != nullptr && transaction->isWriteTransaction();
     const auto subMorselEnabled =
-        context == nullptr || context->isSubNodeGroupMorselEnabled(
-                                  transaction != nullptr && transaction->isWriteTransaction());
+        context == nullptr || context->isSubNodeGroupMorselEnabled(isWrite) ||
+        (readBeforeWrites && context->isSubNodeGroupMorselEnabled(false /* isWriteStatement */));
     if (subMorselEnabled && numCommittedNodeGroups > 0 &&
         dynamic_cast<ColumnarNodeTableBase*>(table) == nullptr) {
         const auto maxNumThreads = context != nullptr ? context->getMaxNumThreadForExec() : 1;

@@ -11,6 +11,7 @@
 #include "processor/operator/persistent/copy_rel_batch_insert.h"
 #include "processor/operator/persistent/node_batch_insert.h"
 #include "processor/operator/persistent/rel_batch_insert.h"
+#include "processor/operator/scan/scan_node_table.h"
 #include "processor/operator/table_function_call.h"
 #include "processor/plan_mapper.h"
 #include "processor/result/factorized_table_util.h"
@@ -27,6 +28,17 @@ using namespace lbug::storage;
 
 namespace lbug {
 namespace processor {
+
+// Lets the scans of a query whose result is stored before the first row is written split their node
+// groups between threads, as in a statement that only reads.
+static void setReadBeforeWrites(PhysicalOperator& op) {
+    if (op.getOperatorType() == PhysicalOperatorType::SCAN_NODE_TABLE) {
+        op.ptrCast<ScanNodeTable>()->setReadBeforeWrites();
+    }
+    for (auto i = 0u; i < op.getNumChildren(); i++) {
+        setReadBeforeWrites(*op.getChild(i));
+    }
+}
 
 std::unique_ptr<PhysicalOperator> PlanMapper::mapCopyFrom(const LogicalOperator* logicalOperator) {
     const auto& copyFrom = logicalOperator->constCast<LogicalCopyFrom>();
@@ -59,6 +71,10 @@ std::unique_ptr<PhysicalOperator> PlanMapper::mapCopyNodeFrom(
     const auto copyFromInfo = copyFrom.getInfo();
     const auto outFSchema = copyFrom.getSchema();
     auto prevOperator = mapOperator(copyFrom.getChild(0).get());
+    // Without the ACCUMULATE, rows are written while others are read.
+    if (copyFrom.getChild(0)->getOperatorType() == LogicalOperatorType::ACCUMULATE) {
+        setReadBeforeWrites(*prevOperator);
+    }
     // A node COPY always returns the three-column result schema (result,
     // skipped_duplicate_pk_count, skipped_duplicate_pks) regardless of the active ignore mode.
     auto fTable = FactorizedTableUtils::getNodeCopyResultFTable(MemoryManager::Get(*clientContext));
