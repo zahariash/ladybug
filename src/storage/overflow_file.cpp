@@ -72,9 +72,14 @@ bool OverflowFileHandle::equals(TransactionType trxType, std::string_view keyToL
 
 uint8_t* OverflowFileHandle::addANewPage(PageAllocator* pageAllocator) {
     page_idx_t newPageIdx = overflowFile.getNewPageIdx(pageAllocator);
-    if (pageWriteCache.size() > 0) {
-        memcpy(pageWriteCache[nextPosToWriteTo.pageIdx].buffer->getData() + END_OF_PAGE,
-            &newPageIdx, sizeof(page_idx_t));
+    if (const auto it = pageWriteCache.find(nextPosToWriteTo.pageIdx); it != pageWriteCache.end()) {
+        const auto& [buffer, isNewPage] = it->second;
+        memcpy(buffer->getData() + END_OF_PAGE, &newPageIdx, sizeof(page_idx_t));
+        // The page is full, and no committed page refers to it before the checkpoint is done.
+        if (isNewPage && overflowFile.isOnDisk()) {
+            overflowFile.writePageToDisk(it->first, buffer->getData(), isNewPage);
+            pageWriteCache.erase(it);
+        }
     }
     if (startPageIdx == INVALID_PAGE_IDX) {
         startPageIdx = newPageIdx;

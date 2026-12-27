@@ -134,6 +134,8 @@ private:
     void readFromDisk(transaction::TransactionType trxType, common::page_idx_t pageIdx,
         const std::function<void(uint8_t*)>& func) const;
 
+    bool isOnDisk() const { return fileHandle && !fileHandle->isInMemoryMode(); }
+
     // Writes new pages directly to the file and existing pages to the WAL
     void writePageToDisk(common::page_idx_t pageIdx, uint8_t* data, bool newPage) const;
 
