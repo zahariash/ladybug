@@ -1,6 +1,8 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
+#include <fstream>
+#include <string>
 #include <thread>
 
 #include "common/constants.h"
@@ -345,6 +347,49 @@ TEST_F(EmptyBufferManagerTest, SpilledBufferIsNotKeptForReuse) {
     ASSERT_EQ(memorySpilled.memoryFreed, MemoryManager::REUSABLE_BUFFER_SIZE);
     ASSERT_EQ(mm->getNumReusableBuffers(), 0u);
 }
+
+#if defined(__GLIBC__) && !defined(__SANITIZE_ADDRESS__) && !defined(__SANITIZE_THREAD__)
+class FreedMemoryTest : public EmptyDBTest {
+protected:
+    static constexpr uint64_t POOL_SIZE = 256 * 1024 * 1024;
+
+    void SetUp() override {
+        EmptyDBTest::SetUp();
+        systemConfig->bufferPoolSize = POOL_SIZE;
+        createDBAndConn();
+    }
+
+    // The memory of the process without files, in bytes.
+    static uint64_t getOwnMemory() {
+        std::ifstream status{"/proc/self/status"};
+        std::string name;
+        uint64_t numKB = 0;
+        while (status >> name && name != "RssAnon:") {}
+        status >> numKB;
+        return numKB * 1024;
+    }
+};
+
+// Without giving memory back, the process would hold the freed buffers next to the new ones.
+TEST_F(FreedMemoryTest, FreedMemoryIsReturnedNearTheLimit) {
+    auto* mm = getMemoryManager(*database);
+    const auto memoryBefore = getOwnMemory();
+    const auto allocate = [&](uint64_t bufferSize, uint64_t numBytes) {
+        std::vector<std::unique_ptr<MemoryBuffer>> buffers;
+        for (auto i = 0u; i < numBytes / bufferSize; i++) {
+            buffers.push_back(mm->allocateBuffer(true /* initializeToZero */, bufferSize));
+        }
+        return buffers;
+    };
+    auto smallBuffers = allocate(16 * 1024, POOL_SIZE / 4 * 3);
+    // The last buffer keeps glibc from returning the memory below it on its own.
+    smallBuffers.erase(smallBuffers.begin(), smallBuffers.end() - 1);
+    ASSERT_GT(getOwnMemory() - memoryBefore, POOL_SIZE / 2);
+    const auto pages = allocate(TEMP_PAGE_SIZE, POOL_SIZE / 4 * 3);
+    smallBuffers.push_back(mm->allocateBuffer(false /* initializeToZero */, 16 * 1024));
+    ASSERT_LT(getOwnMemory() - memoryBefore, POOL_SIZE);
+}
+#endif
 
 } // namespace testing
 } // namespace lbug

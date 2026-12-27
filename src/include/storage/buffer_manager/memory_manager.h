@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -123,12 +124,18 @@ public:
     // Frees the buffers kept for reuse; returns whether there were any.
     bool releaseReusableBuffers();
 
+    // glibc keeps freed memory for later allocations. The buffer pool counts it as free, although
+    // the process still holds it. Takes up to a few hundred milliseconds.
+    void returnFreedMemoryToSystem();
+
 private:
     void freeBlock(common::page_idx_t pageIdx, std::span<uint8_t> buffer);
     void updateUsedMemoryForFreedBlock(common::page_idx_t pageIdx, std::span<uint8_t> buffer);
     std::span<uint8_t> mallocBuffer(bool initializeToZero, uint64_t size);
     uint8_t* takeReusableBuffer();
     bool keepForReuse(std::span<uint8_t> buffer);
+    // Keeps the memory in use and the freed memory together within the limit of the buffer pool.
+    void returnFreedMemoryIfNecessary();
 
 private:
     // EXTENSION ABI: extensions ship once per minor version and must keep working with
@@ -141,6 +148,8 @@ private:
     std::mutex allocatorLock;
     // Guarded by allocatorLock.
     std::vector<uint8_t*> reusableBuffers;
+    // Upper bound of the malloc'd memory that was freed but may not be back at the system.
+    std::atomic<uint64_t> freedMemory = 0;
 };
 
 } // namespace storage
