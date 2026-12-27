@@ -89,7 +89,8 @@ public:
         FactorizedTableSchema tableSchema);
 
     //! merge aggregate hash table by combining aggregate states under the same key
-    void merge(FactorizedTable&& other);
+    //! the states of distinct functions are only complete in groups that were spilled
+    void merge(FactorizedTable&& table, bool mergeDistinctStates = false);
     void merge(AggregateHashTable&& other) { merge(std::move(*other.factorizedTable)); }
     // Must be called after merging hash tables with distinct functions, but only when the
     // merged distinct tuples match the merged non-distinct tuples
@@ -156,19 +157,11 @@ protected:
 
     void initializeTmpVectors();
 
-    // ! This function will only be used by distinct aggregate, which assumes that all
-    // groupByKeys are flat.
-    uint8_t* findEntryInDistinctHT(const std::vector<common::ValueVector*>& groupByKeyVectors,
-        common::hash_t hash);
-
     void initializeFTEntryWithFlatVec(common::ValueVector* flatVector,
         uint64_t numEntriesToInitialize, uint32_t colIdx);
 
     void initializeFTEntryWithUnFlatVec(common::ValueVector* unFlatVector,
         uint64_t numEntriesToInitialize, uint32_t colIdx);
-
-    uint8_t* createEntryInDistinctHT(const std::vector<common::ValueVector*>& groupByHashKeyVectors,
-        common::hash_t hash);
 
     void increaseSlotIdx(uint64_t& slotIdx) const;
 
@@ -241,20 +234,6 @@ protected:
         return distinctAggKeyTypes;
     }
 
-    template<class Func>
-    uint8_t* findEntry(common::hash_t hash, Func compareKeys) {
-        auto slotIdx = getSlotIdxForHash(hash);
-        while (true) {
-            auto slot = (HashSlot*)getHashSlot(slotIdx);
-            if (slot->getEntry() == nullptr) {
-                return nullptr;
-            } else if (slot->checkFingerprint(hash) && compareKeys(slot->getEntry())) {
-                return slot->getEntry();
-            }
-            increaseSlotIdx(slotIdx);
-        }
-    }
-
 private:
     // Does not copy the contents of the hash table and is provided as a convenient way of
     // constructing more hash tables without having to hold on to or expose the construction
@@ -308,6 +287,19 @@ public:
     virtual void appendDistinctTuple(size_t /*distinctFuncIndex*/, std::span<uint8_t> /*tuple*/,
         common::hash_t /*hash*/) = 0;
     virtual void appendOverflow(common::InMemOverflowBuffer&& overflowBuffer) = 0;
+    // A table of a thread with more overflow than that is appended even if it has few tuples.
+    virtual uint64_t getMaxOverflowOfTable() const = 0;
+    // Returns false if the values are not spilled and have to be appended one by one.
+    virtual bool spillDistinctTable(size_t /*distinctFuncIndex*/,
+        const FactorizedTable& /*table*/) {
+        return false;
+    }
+    // Takes the tuples of the table together with their overflow data. The caller clears the table.
+    virtual void appendTable(FactorizedTable& table, ft_col_offset_t hashOffset) {
+        // Other threads can read appended tuples at once, also after this one has failed.
+        appendOverflow(std::move(*table.getInMemOverflowBuffer()));
+        appendTuples(table, hashOffset);
+    }
 };
 
 // Fixed-sized Aggregate hash table that flushes tuples into partitions in the
@@ -323,7 +315,8 @@ public:
         : AggregateHashTable(memoryManager, std::move(keyTypes), std::move(payloadTypes),
               aggregateFunctions, distinctAggKeyTypes,
               common::DEFAULT_VECTOR_CAPACITY /*minimum size*/, tableSchema.copy()),
-          tableSchema{std::move(tableSchema)}, partitioningData{partitioningData} {}
+          tableSchema{std::move(tableSchema)}, partitioningData{partitioningData},
+          maxOverflow{partitioningData->getMaxOverflowOfTable()} {}
 
     uint64_t append(const std::vector<common::ValueVector*>& keyVectors,
         const std::vector<common::ValueVector*>& dependentKeyVectors,
@@ -334,8 +327,11 @@ public:
     void mergeIfFull(uint64_t tuplesToAdd, bool mergeAll = false);
 
 private:
+    bool isFull(const AggregateHashTable& hashTable, uint64_t numNewTuples) const;
+
     FactorizedTableSchema tableSchema;
     AggregatePartitioningData* partitioningData;
+    const uint64_t maxOverflow;
 };
 
 } // namespace processor

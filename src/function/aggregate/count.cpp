@@ -73,6 +73,7 @@ function_set CountFunction::getFunctionSet() {
             auto func = AggregateFunctionUtils::getAggFunc<CountFunction>(name, type,
                 LogicalTypeID::INT64, isDistinct, paramRewriteFunc);
             func->needToHandleNulls = true;
+            func->stateOverflow.emplace();
             result.push_back(std::move(func));
         }
     }

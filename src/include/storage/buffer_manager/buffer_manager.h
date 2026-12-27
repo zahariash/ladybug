@@ -10,6 +10,7 @@
 #include "common/types/types.h"
 #include "storage/buffer_manager/memory_manager.h"
 #include "storage/buffer_manager/page_state.h"
+#include "storage/buffer_manager/spill_space.h"
 #include "storage/enums/page_read_policy.h"
 #include "storage/file_handle.h"
 
@@ -235,6 +236,8 @@ public:
 
     void resetSpiller(std::string spillPath);
 
+    SpillSpace& getSpillSpace() { return spillSpace; }
+
     // This function only works when run in a single-threaded context
     // Iterates through the eviction queue and removes any elements that have already been evicted
     // (due to some external intervention)
@@ -312,6 +315,7 @@ private:
     std::shared_mutex evictCallbacksMtx;
     uint64_t nextEvictCallbackID = 1;
     std::vector<std::pair<uint64_t, std::function<bool()>>> evictCallbacks;
+    SpillSpace spillSpace;
 };
 
 } // namespace storage

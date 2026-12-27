@@ -40,7 +40,7 @@ struct CollectListElement {
     }
     uint8_t* getDataPtr() const { return elementPtr + sizeof(uint8_t*); }
 
-    static uint64_t size(LogicalType& elementType) {
+    static uint64_t size(const LogicalType& elementType) {
         return sizeof(uint8_t*) + StorageUtils::getDataTypeSize(elementType);
     }
 
@@ -55,6 +55,7 @@ struct CollectState : public AggregateStateWithNull {
     void writeToVector(common::ValueVector* outputVector, uint64_t pos) override;
 
     void appendElement(ValueVector* input, uint32_t pos, InMemOverflowBuffer* overflowBuffer);
+    void appendElement(CollectListElement newElement);
     void resetList();
     void appendList(const CollectState& o);
 
@@ -89,7 +90,10 @@ void CollectState::appendElement(ValueVector* input, uint32_t pos,
         overflowBuffer->allocateSpace(CollectListElement::size(input->dataType))};
     newElement.setNextElement(nullptr);
     input->copyToRowData(pos, newElement.getDataPtr(), overflowBuffer);
+    appendElement(newElement);
+}
 
+void CollectState::appendElement(CollectListElement newElement) {
     if (tail.valid()) {
         tail.setNextElement(newElement);
     } else {
@@ -172,6 +176,29 @@ static void combine(uint8_t* state_, uint8_t* otherState_,
     otherState->isNull = true;
 }
 
+static void writeOverflow(const uint8_t* state_, const LogicalType& inputType,
+    RowOverflowWriter& writer) {
+    const auto* state = reinterpret_cast<const CollectState*>(state_);
+    auto element = state->head;
+    for (uint64_t i = 0; i < state->listSize; ++i) {
+        writer.write(element.elementPtr, CollectListElement::size(inputType));
+        RowOverflow::write(inputType, element.getDataPtr(), writer);
+        element = element.getNextElement();
+    }
+}
+
+static void readOverflow(uint8_t* state_, const LogicalType& inputType, RowOverflowReader& reader) {
+    auto* state = reinterpret_cast<CollectState*>(state_);
+    const auto numElements = state->listSize;
+    state->resetList();
+    for (uint64_t i = 0; i < numElements; ++i) {
+        const CollectListElement element{reader.read(CollectListElement::size(inputType))};
+        element.setNextElement(nullptr);
+        RowOverflow::read(inputType, element.getDataPtr(), reader);
+        state->appendElement(element);
+    }
+}
+
 static std::unique_ptr<FunctionBindData> bindFunc(const ScalarBindFuncInput& input) {
     DASSERT(input.arguments.size() == 1);
     auto aggFuncDefinition = reinterpret_cast<AggregateFunction*>(input.definition);
@@ -192,6 +219,7 @@ function_set CollectFunction::getFunctionSet() {
         // aggregate as null-handled routes the result through writeAggResultWithoutNullToVector,
         // which always materializes the (possibly empty) list via CollectState::writeToVector.
         func->needToHandleNulls = true;
+        func->stateOverflow = {writeOverflow, readOverflow};
         result.push_back(std::move(func));
     }
     return result;

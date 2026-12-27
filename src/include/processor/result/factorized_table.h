@@ -102,6 +102,8 @@ public:
         }
     }
 
+    uint64_t getMemoryUsage() const;
+
     void merge(DataBlockCollection& other);
     void preventDestruction() const {
         for (auto& block : blocks) {
@@ -162,6 +164,8 @@ public:
     common::InMemOverflowBuffer* getInMemOverflowBuffer() const {
         return inMemOverflowBuffer.get();
     }
+
+    uint64_t getMemoryUsage() const;
 
     bool hasUnflatCol() const;
     bool hasUnflatCol(std::vector<ft_col_idx_t>& colIdxes) const {

@@ -18,7 +18,11 @@ void OrderByMerge::initLocalStateInternal(ResultSet* /*resultSet*/, ExecutionCon
         sharedState->getStrKeyColInfo(), sharedState->getNumBytesPerTuple());
 }
 
-void OrderByMerge::executeInternal(ExecutionContext* /*context*/) {
+void OrderByMerge::executeInternal(ExecutionContext* context) {
+    if (spiller->isSpilled()) {
+        spiller->writeRemainingRuns(*sharedState, *context->clientContext);
+        return;
+    }
     while (!sharedDispatcher->isDoneMerge()) {
         auto keyBlockMergeMorsel = sharedDispatcher->getMorsel();
         if (keyBlockMergeMorsel == nullptr) {
@@ -32,6 +36,7 @@ void OrderByMerge::executeInternal(ExecutionContext* /*context*/) {
 }
 
 void OrderByMerge::initGlobalStateInternal(ExecutionContext* context) {
+    spiller->prepareMerge(*sharedState);
     // TODO(Ziyi): directly feed sharedState to merger and dispatcher.
     sharedDispatcher->init(storage::MemoryManager::Get(*context->clientContext),
         sharedState->getSortedKeyBlocks(), sharedState->getPayloadTables(),

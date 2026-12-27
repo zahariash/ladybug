@@ -56,7 +56,16 @@ public:
 
     void finalize(SortSharedState& sharedState);
 
+    // For a sort that moves its rows to disk.
+    uint64_t getMemoryUsage() const;
+    // Returns the memory of the key blocks added since the last call.
+    uint64_t takeNewKeyMemory();
+    FactorizedTable& getPayloadTable() const { return *payloadTable; }
+    const std::vector<std::shared_ptr<DataBlock>>& sortKeyBlocks();
+    void clear();
+
 private:
+    uint64_t numKeyBlocksTaken = 0;
     std::unique_ptr<OrderByKeyEncoder> orderByKeyEncoder;
     std::unique_ptr<RadixSort> radixSorter;
     uint64_t globalIdx = UINT64_MAX;

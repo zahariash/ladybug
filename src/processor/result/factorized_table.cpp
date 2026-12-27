@@ -74,6 +74,14 @@ void DataBlock::copyTuples(DataBlock* blockToCopyFrom, ft_tuple_idx_t tupleIdxTo
         std::min(blockToCopyInto->numUninitializedBytes, blockToCopyInto->freeSize);
 }
 
+uint64_t DataBlockCollection::getMemoryUsage() const {
+    uint64_t numBytes = 0;
+    for (const auto& block : blocks) {
+        numBytes += block->getSizedData().size();
+    }
+    return numBytes;
+}
+
 void DataBlockCollection::merge(DataBlockCollection& other) {
     if (blocks.empty()) {
         append(std::move(other.blocks));
@@ -258,6 +266,11 @@ void FactorizedTable::mergeMayContainNulls(FactorizedTable& other) {
             tableSchema.setMayContainsNullsToTrue(i);
         }
     }
+}
+
+uint64_t FactorizedTable::getMemoryUsage() const {
+    return flatTupleBlockCollection->getMemoryUsage() +
+           unFlatTupleBlockCollection->getMemoryUsage() + inMemOverflowBuffer->getMemoryUsage();
 }
 
 void FactorizedTable::merge(FactorizedTable& other) {

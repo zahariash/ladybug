@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <iterator>
 #include <memory>
+#include <utility>
 #include <vector>
 
 #include "common/api.h"
@@ -48,7 +49,10 @@ public:
         // memoryManager->freeBlock, but it should not because this InMemOverflowBuffer still
         // needs them.
         other.blocks.clear();
+        numBytes += std::exchange(other.numBytes, 0);
     }
+
+    uint64_t getMemoryUsage() const { return numBytes; }
 
     // Releases all memory accumulated for string overflows so far and re-initializes its state to
     // an empty buffer. If there is a large string that used point to any of these overflow buffers
@@ -73,6 +77,8 @@ private:
 private:
     std::vector<std::unique_ptr<BufferBlock>> blocks;
     storage::MemoryManager* memoryManager;
+    // Of all blocks.
+    uint64_t numBytes = 0;
 };
 
 } // namespace common

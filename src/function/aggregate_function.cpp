@@ -21,6 +21,7 @@ AggregateFunction::AggregateFunction(const AggregateFunction& other)
     combineFunc = other.combineFunc;
     finalizeFunc = other.finalizeFunc;
     paramRewriteFunc = other.paramRewriteFunc;
+    stateOverflow = other.stateOverflow;
     initialNullAggregateState = createInitialNullAggregateState();
 }
 
@@ -54,6 +55,7 @@ void AggregateFunctionUtils::appendSumOrAvgFuncs(std::string name, common::Logic
                     inputType, LogicalTypeID::DOUBLE, isDistinct);
             },
             [](auto) { UNREACHABLE_CODE; });
+        aggFunc->stateOverflow.emplace();
         result.push_back(std::move(aggFunc));
     }
 }

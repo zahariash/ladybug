@@ -8,11 +8,19 @@ namespace lbug {
 namespace processor {
 
 void OrderByScanLocalState::init(std::vector<DataPos>& outVectorPos, SortSharedState& sharedState,
-    ResultSet& resultSet) {
+    const SortSpiller& spiller, ResultSet& resultSet) {
     // Clear for pooled-plan reuse (fresh states start empty).
     vectorsToRead.clear();
     for (auto& dataPos : outVectorPos) {
         vectorsToRead.push_back(resultSet.getValueVector(dataPos).get());
+    }
+    numTuplesRead = 0;
+    payloadScanner.reset();
+    runsScanner.reset();
+    if (spiller.isSpilled()) {
+        runsScanner = spiller.createScanner();
+        numTuples = spiller.getNumTuples();
+        return;
     }
     payloadScanner = std::make_unique<PayloadScanner>(sharedState.getMergedKeyBlock(),
         sharedState.getPayloadTables());
@@ -20,11 +28,10 @@ void OrderByScanLocalState::init(std::vector<DataPos>& outVectorPos, SortSharedS
     for (auto& table : sharedState.getPayloadTables()) {
         numTuples += table->getNumTuples();
     }
-    numTuplesRead = 0;
 }
 
 void OrderByScan::initLocalStateInternal(ResultSet* resultSet, ExecutionContext* /*context*/) {
-    localState->init(outVectorPos, *sharedState, *resultSet);
+    localState->init(outVectorPos, *sharedState, *spiller, *resultSet);
 }
 
 bool OrderByScan::getNextTuplesInternal(ExecutionContext* /*context*/) {

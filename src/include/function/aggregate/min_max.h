@@ -75,6 +75,28 @@ struct MinMaxFunction {
     }
 
     static void finalize(uint8_t* /*state_*/) {}
+
+    static AggregateStateOverflow getStateOverflow() {
+        if constexpr (!std::is_same_v<T, common::string_t>) {
+            return {};
+        }
+        return {[](const uint8_t* state_, const common::LogicalType& inputType,
+                    common::RowOverflowWriter& writer) {
+                    const auto* state = reinterpret_cast<const MinMaxState*>(state_);
+                    if (!state->isNull) {
+                        common::RowOverflow::write(inputType,
+                            reinterpret_cast<const uint8_t*>(&state->val), writer);
+                    }
+                },
+            [](uint8_t* state_, const common::LogicalType& inputType,
+                common::RowOverflowReader& reader) {
+                auto* state = reinterpret_cast<MinMaxState*>(state_);
+                if (!state->isNull) {
+                    common::RowOverflow::read(inputType, reinterpret_cast<uint8_t*>(&state->val),
+                        reader);
+                }
+            }};
+    }
 };
 
 template<>
