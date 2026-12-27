@@ -1129,21 +1129,19 @@ static row_idx_t countVisibleInMemRows(const CSRNodeGroupScanPin& pin,
         return group.isInserted(transaction, rowInChunk) &&
                !group.isDeleted(transaction, rowInChunk);
     };
-    if (!index.isSequential) {
-        row_idx_t count = 0;
-        for (const auto rowIdx : index.rowIndices) {
-            count += isVisible(rowIdx);
+    row_idx_t count = 0;
+    auto remaining = index.getNumRows();
+    if (!index.isSequential()) {
+        for (auto i = 0u; i < remaining; ++i) {
+            count += isVisible(index.getRow(i));
         }
         return count;
     }
-    // A sequential index is {first row, number of rows}, and the rows are contiguous: take each
-    // chunk's visible prefix at once.
-    if (index.rowIndices.size() < 2) {
+    if (remaining == 0) {
         return 0;
     }
-    row_idx_t count = 0;
-    auto row = index.rowIndices[0];
-    auto remaining = index.rowIndices[1];
+    // The rows are contiguous: take each chunk's visible prefix at once.
+    auto row = index.getRow(0);
     while (remaining > 0) {
         const auto [chunkIdx, rowInChunk] =
             StorageUtils::getQuotientRemainder(row, StorageConfig::CHUNKED_NODE_GROUP_CAPACITY);
@@ -1187,7 +1185,7 @@ static row_idx_t getCommittedDegree(const RelTableData& relTableData, const CSRN
     }
     if (pin.index) {
         count += countVisibleInMemRows(pin, getVisibleInMemPrefixes(pin, transaction),
-            pin.index->indices[offsetInGroup], transaction);
+            pin.index->get(offsetInGroup), transaction);
     }
     return count;
 }
@@ -1230,7 +1228,7 @@ void RelTable::forEachDegree(const Transaction* transaction, RelDataDirection di
             const auto visiblePrefixes = getVisibleInMemPrefixes(pin, transaction);
             for (offset_t i = 0; i < StorageConfig::NODE_GROUP_SIZE; ++i) {
                 nodeGroupDegrees[i] +=
-                    countVisibleInMemRows(pin, visiblePrefixes, pin.index->indices[i], transaction);
+                    countVisibleInMemRows(pin, visiblePrefixes, pin.index->get(i), transaction);
             }
         }
         for (; localIt != localRels->end() && localIt->first < groupEndOffset; ++localIt) {
