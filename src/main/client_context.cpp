@@ -13,6 +13,7 @@
 #include "common/exception/connection.h"
 #include "common/exception/runtime.h"
 #include "common/file_system/virtual_file_system.h"
+#include "common/finally_wrapper.h"
 #include "common/path_utils.h"
 #include "common/random_engine.h"
 #include "common/string_utils.h"
@@ -1025,6 +1026,10 @@ std::unique_ptr<QueryResult> ClientContext::executeNoLock(PreparedStatement* pre
     useInternalCatalogEntry_ = cachedStatement->useInternalCatalogEntry;
     this->resetActiveQuery();
     this->startTimer();
+    // IMPORT DATABASE executes other statements.
+    const FinallyWrapper restoreReadOnlyStatement{
+        [this, previous = readOnlyStatement] { readOnlyStatement = previous; }};
+    readOnlyStatement = preparedStatement->isReadOnly();
     auto executingTimer = TimeMetric(true /* enable */);
     executingTimer.start();
     std::unique_ptr<QueryResult> result;
