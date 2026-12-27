@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <bitset>
 #include <memory>
@@ -26,77 +27,77 @@ struct csr_list_t {
     common::length_t length = 0;
 };
 
-// Store rows of a CSR list.
-// If rows of the CSR list are stored in a sequential order, then `isSequential` is set to true.
-// rowIndices consists of startRowIdx and length.
-// Otherwise, rowIndices records the row indices of each row in the CSR list.
-struct NodeCSRIndex {
-    // TODO(Guodong): Should seperate `isSequential` and `rowIndices` to two different data
-    // structures. so the struct can be more space efficient.
-    bool isSequential = false;
-    row_idx_vec_t rowIndices; // TODO(Guodong): Should optimze the vector to a more space-efficient
-                              // data structure.
+// The in-memory rows of a CSR list, in ascending order. COPY gives a node one run of consecutive
+// rows, which is stored in place. Any other list has its rows on the heap.
+class NodeCSRIndex {
+public:
+    NodeCSRIndex() = default;
+    NodeCSRIndex(const NodeCSRIndex& other)
+        : rows{other.rows ? std::make_unique<row_idx_vec_t>(*other.rows) : nullptr},
+          startRow{other.startRow}, length{other.length} {}
+    NodeCSRIndex& operator=(const NodeCSRIndex& other) {
+        if (this != &other) {
+            *this = NodeCSRIndex{other};
+        }
+        return *this;
+    }
+    NodeCSRIndex(NodeCSRIndex&&) = default;
+    NodeCSRIndex& operator=(NodeCSRIndex&&) = default;
 
     bool isEmpty() const { return getNumRows() == 0; }
-    common::row_idx_t getNumRows() const {
-        if (isSequential) {
-            return rowIndices[1];
-        }
-        return rowIndices.size();
+    // The rows are getRow(0) and those that follow it.
+    bool isSequential() const { return !rows; }
+    common::row_idx_t getNumRows() const { return rows ? rows->size() : length; }
+    // INVALID_ROW_IDX for a deleted row.
+    common::row_idx_t getRow(common::idx_t idx) const {
+        DASSERT(idx < getNumRows());
+        return rows ? (*rows)[idx] : common::row_idx_t{startRow} + idx;
     }
-    row_idx_vec_t getRows() const {
-        if (isSequential) {
-            row_idx_vec_t result;
-            result.reserve(rowIndices[1]);
-            for (common::row_idx_t i = 0u; i < rowIndices[1]; ++i) {
-                result.push_back(i + rowIndices[0]);
-            }
-            return result;
-        }
-        return rowIndices;
-    }
+    row_idx_vec_t getRows() const;
 
-    void clear() {
-        isSequential = false;
-        rowIndices.clear();
-    }
+    void clear() { *this = NodeCSRIndex{}; }
+    void append(common::row_idx_t newStartRow, common::length_t numNewRows);
+    // Removes the given row and all after it.
+    void truncate(common::row_idx_t firstRowToRemove);
+    void setInvalid(common::idx_t idx);
 
-    void turnToNonSequential() {
-        if (isSequential) {
-            row_idx_vec_t newIndices;
-            newIndices.reserve(rowIndices[1]);
-            for (common::row_idx_t i = 0u; i < rowIndices[1]; ++i) {
-                newIndices.push_back(i + rowIndices[0]);
-            }
-            rowIndices = std::move(newIndices);
-            isSequential = false;
-        }
-    }
-    void setInvalid(common::idx_t idx) {
-        DASSERT(!isSequential);
-        DASSERT(idx < rowIndices.size());
-        rowIndices[idx] = common::INVALID_ROW_IDX;
-    }
+private:
+    void turnToNonSequential();
+
+private:
+    // Unset for a run.
+    std::unique_ptr<row_idx_vec_t> rows;
+    uint32_t startRow = 0;
+    uint32_t length = 0;
 };
+static_assert(sizeof(NodeCSRIndex) == 2 * sizeof(void*) || sizeof(void*) != 8);
 
-// TODO(Guodong): Split CSRIndex into two levels: one level per csr leaf region, another per node
-// under the leaf region. This should be more space efficient.
-struct CSRIndex {
-    std::array<NodeCSRIndex, common::StorageConfig::NODE_GROUP_SIZE> indices;
+// The in-memory rows of all nodes in a node group. The entries are allocated in regions once a node
+// of the region has rows, since an insert usually touches few nodes. Copies share their regions
+// until one of them is updated.
+class CSRIndex {
+public:
+    static constexpr uint64_t REGION_SIZE_LOG2 =
+        std::min<uint64_t>(7, common::StorageConfig::NODE_GROUP_SIZE_LOG2);
+    static constexpr uint64_t REGION_SIZE = static_cast<uint64_t>(1) << REGION_SIZE_LOG2;
 
-    common::row_idx_t getNumRows(common::offset_t offset) const {
-        return indices[offset].getNumRows();
+    const NodeCSRIndex& get(common::offset_t offset) const {
+        static const NodeCSRIndex EMPTY;
+        const auto& region = regions[offset >> REGION_SIZE_LOG2];
+        return region ? (*region)[offset % REGION_SIZE] : EMPTY;
     }
+    // Copies the region if another index shares it. No other thread may use this index.
+    NodeCSRIndex& getForUpdate(common::offset_t offset);
 
-    common::offset_t getMaxOffsetWithRels() const {
-        common::offset_t maxOffset = 0;
-        for (auto i = 0u; i < indices.size(); i++) {
-            if (!indices[i].isEmpty()) {
-                maxOffset = i;
-            }
-        }
-        return maxOffset;
-    }
+    common::row_idx_t getNumRows(common::offset_t offset) const { return get(offset).getNumRows(); }
+    common::offset_t getMaxOffsetWithRels() const;
+    // Removes the given row and all after it from every node.
+    void truncate(common::row_idx_t firstRowToRemove);
+
+private:
+    using region_t = std::array<NodeCSRIndex, REGION_SIZE>;
+    std::array<std::shared_ptr<region_t>, common::StorageConfig::NODE_GROUP_SIZE / REGION_SIZE>
+        regions;
 };
 
 // TODO(Guodong): Serialize the info to disk. This should be a config per node group.
@@ -301,9 +302,6 @@ private:
         RelTableScanState& relScanState, CSRNodeGroupScanState& nodeGroupScanState) const;
     static void initScanForCommittedInMem(RelTableScanState& relScanState,
         CSRNodeGroupScanState& nodeGroupScanState);
-
-    static void updateCSRIndex(CSRIndex& index, common::offset_t boundNodeOffsetInGroup,
-        common::row_idx_t startRow, common::length_t length);
 
     NodeGroupScanResult scanCommittedPersistent(const transaction::Transaction* transaction,
         RelTableScanState& tableState, CSRNodeGroupScanState& nodeGroupScanState) const;

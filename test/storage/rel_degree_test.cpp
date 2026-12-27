@@ -287,30 +287,6 @@ TEST_F(RelDegreeTest, ReaderBeforeDeleteStillCountsIt) {
     checkDegrees();
 }
 
-// A sequential CSR index entry is {first row, number of rows}; one without them has no rels.
-TEST_F(RelDegreeTest, SequentialIndexEntryWithoutRangeHasNoRels) {
-    run("CREATE NODE TABLE N(id INT64, PRIMARY KEY(id));");
-    run("CREATE REL TABLE R(FROM N TO N);");
-    run("UNWIND range(0, 9) AS i CREATE (:N {id: i});");
-    run("MATCH (a:N {id: 0}), (b:N {id: 1}) CREATE (a)-[:R]->(b);");
-
-    run("BEGIN TRANSACTION READ ONLY;");
-    auto transaction = transaction::Transaction::Get(*getClientContext(*conn));
-    auto& table = relTable();
-    auto pin = table.getDirectedTableData(RelDataDirection::FWD)
-                   ->getNodeGroup(0)
-                   ->cast<storage::CSRNodeGroup>()
-                   .captureScanPin(transaction);
-    ASSERT_TRUE(pin.index);
-    auto& entry = pin.index->indices[2];
-    ASSERT_TRUE(entry.isEmpty());
-    entry.isSequential = true;
-    EXPECT_EQ(table.getDegreeForOffset(transaction, RelDataDirection::FWD, 2), 0u);
-    EXPECT_EQ(table.getNumActiveBoundNodes(transaction, RelDataDirection::FWD), 1u);
-    entry.isSequential = false;
-    run("COMMIT;");
-}
-
 TEST_F(RelDegreeTest, CopyDoesNotRetainIndexesForEmptyPartitions) {
     if (inMemMode) {
         GTEST_SKIP();
@@ -367,9 +343,12 @@ TEST_F(RelDegreeTest, SparseCopyLeavesUntouchedNodeListsUnallocated) {
                                 .getCSRIndex();
         ASSERT_NE(index, nullptr);
         EXPECT_EQ(index->getNumRows(1), 1u);
+        // Nodes of other regions share one empty entry.
+        EXPECT_EQ(&index->get(storage::CSRIndex::REGION_SIZE),
+            &index->get(common::StorageConfig::NODE_GROUP_SIZE - 1));
         for (offset_t i = 0; i < common::StorageConfig::NODE_GROUP_SIZE; i++) {
             if (i != 1) {
-                EXPECT_EQ(index->indices[i].rowIndices.capacity(), 0u) << i;
+                EXPECT_TRUE(index->get(i).isEmpty()) << i;
             }
         }
     }
@@ -408,9 +387,7 @@ TEST_F(RelDegreeTest, NoChangeCheckpointDropsLegacyEmptyIndexesButPreservesPins)
                           ->cast<storage::CSRNodeGroup>();
         auto pin = group.captureScanPin(txn).index;
         ASSERT_NE(pin, nullptr);
-        for (auto& entry : pin->indices) {
-            entry.clear();
-        }
+        pin->truncate(0);
         for (auto i = 0u; i < group.getNumChunkedGroups(); ++i) {
             group.getChunkedNodeGroup(i)->resetVersionAndUpdateInfo();
         }

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <exception>
 #include <limits>
+#include <numeric>
 #include <vector>
 
 #include "common/constants.h"
@@ -20,13 +21,109 @@
 #include "storage/table/rel_table.h"
 #include "transaction/transaction.h"
 #include <format>
-#include <ranges>
 
 using namespace lbug::common;
 using namespace lbug::transaction;
 
 namespace lbug {
 namespace storage {
+
+row_idx_vec_t NodeCSRIndex::getRows() const {
+    if (rows) {
+        return *rows;
+    }
+    row_idx_vec_t result(length);
+    std::iota(result.begin(), result.end(), row_idx_t{startRow});
+    return result;
+}
+
+void NodeCSRIndex::turnToNonSequential() {
+    if (!rows) {
+        rows = std::make_unique<row_idx_vec_t>(getRows());
+    }
+}
+
+void NodeCSRIndex::append(row_idx_t newStartRow, length_t numNewRows) {
+    if (isEmpty()) {
+        clear();
+    }
+    const auto isFirstRun = !rows && length == 0;
+    const auto continuesRun = !rows && row_idx_t{startRow} + length == newStartRow;
+    if ((isFirstRun || continuesRun) &&
+        newStartRow + numNewRows <= std::numeric_limits<uint32_t>::max()) {
+        if (isFirstRun) {
+            startRow = static_cast<uint32_t>(newStartRow);
+        }
+        length += static_cast<uint32_t>(numNewRows);
+        return;
+    }
+    turnToNonSequential();
+    // Appends usually come in the order of their rows. Sort only if they don't, e.g. when
+    // concurrent writers get the lock of the node group in another order (see #1750).
+    const auto isSorted = rows->empty() || rows->back() < newStartRow;
+    for (auto i = 0u; i < numNewRows; i++) {
+        rows->push_back(newStartRow + i);
+    }
+    if (!isSorted) {
+        std::sort(rows->begin(), rows->end());
+    }
+}
+
+void NodeCSRIndex::truncate(row_idx_t firstRowToRemove) {
+    if (rows) {
+        std::erase_if(*rows, [firstRowToRemove](row_idx_t row) {
+            return row != INVALID_ROW_IDX && row >= firstRowToRemove;
+        });
+    } else if (startRow >= firstRowToRemove) {
+        clear();
+    } else {
+        length = static_cast<uint32_t>(std::min<row_idx_t>(length, firstRowToRemove - startRow));
+    }
+}
+
+void NodeCSRIndex::setInvalid(idx_t idx) {
+    turnToNonSequential();
+    DASSERT(idx < rows->size());
+    (*rows)[idx] = INVALID_ROW_IDX;
+}
+
+NodeCSRIndex& CSRIndex::getForUpdate(offset_t offset) {
+    auto& region = regions[offset >> REGION_SIZE_LOG2];
+    if (!region) {
+        region = std::make_shared<region_t>();
+    } else if (region.use_count() > 1) {
+        region = std::make_shared<region_t>(*region);
+    }
+    return (*region)[offset % REGION_SIZE];
+}
+
+offset_t CSRIndex::getMaxOffsetWithRels() const {
+    for (auto regionIdx = regions.size(); regionIdx-- > 0;) {
+        if (!regions[regionIdx]) {
+            continue;
+        }
+        for (auto i = REGION_SIZE; i-- > 0;) {
+            if (!(*regions[regionIdx])[i].isEmpty()) {
+                return (regionIdx << REGION_SIZE_LOG2) + i;
+            }
+        }
+    }
+    return 0;
+}
+
+void CSRIndex::truncate(row_idx_t firstRowToRemove) {
+    for (auto regionIdx = 0u; regionIdx < regions.size(); regionIdx++) {
+        if (!regions[regionIdx]) {
+            continue;
+        }
+        for (auto i = 0u; i < REGION_SIZE; i++) {
+            const auto offset = (static_cast<offset_t>(regionIdx) << REGION_SIZE_LOG2) + i;
+            if (!get(offset).isEmpty()) {
+                getForUpdate(offset).truncate(firstRowToRemove);
+            }
+        }
+    }
+}
 
 namespace {
 std::string describeException(const std::exception_ptr& error) {
@@ -710,21 +807,15 @@ NodeGroupScanResult CSRNodeGroup::scanCommittedInMem(const Transaction* transact
         if (tableState.currBoundNodeIdx >= tableState.cachedBoundNodeSelVector.getSelSize()) {
             return NODE_GROUP_SCAN_EMPTY_RESULT;
         }
-        if (nodeGroupScanState.inMemCSRList.rowIndices.empty()) {
+        if (nodeGroupScanState.inMemCSRList.isEmpty()) {
             const auto boundNodePos =
                 tableState.cachedBoundNodeSelVector[tableState.currBoundNodeIdx];
             const auto boundNodeOffset = tableState.nodeIDVector->readNodeOffset(boundNodePos);
             const auto offsetInGroup = boundNodeOffset % StorageConfig::NODE_GROUP_SIZE;
-            nodeGroupScanState.inMemCSRList = nodeGroupScanState.pin.index->indices[offsetInGroup];
-        }
-        if (!nodeGroupScanState.inMemCSRList.isSequential) {
-            DASSERT(std::ranges::is_sorted(nodeGroupScanState.inMemCSRList.rowIndices |
-                                           std::views::filter([](common::row_idx_t row) {
-                                               return row != common::INVALID_ROW_IDX;
-                                           })));
+            nodeGroupScanState.inMemCSRList = nodeGroupScanState.pin.index->get(offsetInGroup);
         }
         auto scanResult =
-            nodeGroupScanState.inMemCSRList.isSequential ?
+            nodeGroupScanState.inMemCSRList.isSequential() ?
                 scanCommittedInMemSequential(transaction, tableState, nodeGroupScanState) :
                 scanCommittedInMemRandom(transaction, tableState, nodeGroupScanState);
         if (scanResult == NODE_GROUP_SCAN_EMPTY_RESULT) {
@@ -741,10 +832,13 @@ NodeGroupScanResult CSRNodeGroup::scanCommittedInMem(const Transaction* transact
 
 NodeGroupScanResult CSRNodeGroup::scanCommittedInMemSequential(const Transaction* transaction,
     const RelTableScanState& tableState, CSRNodeGroupScanState& nodeGroupScanState) const {
+    if (nodeGroupScanState.inMemCSRList.isEmpty()) {
+        return NODE_GROUP_SCAN_EMPTY_RESULT;
+    }
     const auto startRow =
-        nodeGroupScanState.inMemCSRList.rowIndices[0] + nodeGroupScanState.nextRowToScan;
+        nodeGroupScanState.inMemCSRList.getRow(0) + nodeGroupScanState.nextRowToScan;
     auto numRows =
-        std::min(nodeGroupScanState.inMemCSRList.rowIndices[1] - nodeGroupScanState.nextRowToScan,
+        std::min(nodeGroupScanState.inMemCSRList.getNumRows() - nodeGroupScanState.nextRowToScan,
             DEFAULT_VECTOR_CAPACITY);
     auto [chunkIdx, startRowInChunk] =
         StorageUtils::getQuotientRemainder(startRow, StorageConfig::CHUNKED_NODE_GROUP_CAPACITY);
@@ -767,9 +861,9 @@ NodeGroupScanResult CSRNodeGroup::scanCommittedInMemSequential(const Transaction
 
 NodeGroupScanResult CSRNodeGroup::scanCommittedInMemRandom(const Transaction* transaction,
     const RelTableScanState& tableState, CSRNodeGroupScanState& nodeGroupScanState) const {
-    const auto numRows = std::min(nodeGroupScanState.inMemCSRList.rowIndices.size() -
-                                      nodeGroupScanState.nextRowToScan,
-        DEFAULT_VECTOR_CAPACITY);
+    const auto numRows =
+        std::min(nodeGroupScanState.inMemCSRList.getNumRows() - nodeGroupScanState.nextRowToScan,
+            DEFAULT_VECTOR_CAPACITY);
     if (numRows == 0) {
         return NODE_GROUP_SCAN_EMPTY_RESULT;
     }
@@ -780,7 +874,7 @@ NodeGroupScanResult CSRNodeGroup::scanCommittedInMemRandom(const Transaction* tr
     const auto& inMemGroups = nodeGroupScanState.pin.inMemGroups;
     while (nextRow < numRows) {
         const auto rowIdx =
-            nodeGroupScanState.inMemCSRList.rowIndices[nextRow + nodeGroupScanState.nextRowToScan];
+            nodeGroupScanState.inMemCSRList.getRow(nextRow + nodeGroupScanState.nextRowToScan);
         auto [chunkIdx, rowInChunk] =
             StorageUtils::getQuotientRemainder(rowIdx, StorageConfig::CHUNKED_NODE_GROUP_CAPACITY);
         if (chunkIdx != currentChunkIdx) {
@@ -808,7 +902,7 @@ void CSRNodeGroup::rollbackInsert(row_idx_t startRow) {
     NodeGroup::rollbackInsert(startRow);
     // append / appendChunkedCSRGroup mutates csrIndex outside versioned storage.
     // Drop or truncate csrIndex entries >= startRow so later appends cannot collide
-    // with rolled-back row ranges or leave rowIndices unsorted.
+    // with rolled-back row ranges or leave the rows of a node unsorted.
     const auto lock = chunkedGroups.lock();
     if (!csrIndex) {
         return;
@@ -817,24 +911,7 @@ void CSRNodeGroup::rollbackInsert(row_idx_t startRow) {
         csrIndex.reset();
         return;
     }
-    auto& index = getCSRIndexForAppend(lock);
-    for (auto& nodeCSRIndex : index.indices) {
-        if (nodeCSRIndex.rowIndices.empty()) {
-            continue;
-        }
-        if (nodeCSRIndex.isSequential) {
-            const auto seqStart = nodeCSRIndex.rowIndices[0];
-            const auto seqLen = nodeCSRIndex.rowIndices[1];
-            if (seqStart >= startRow) {
-                nodeCSRIndex.clear();
-            } else if (seqStart + seqLen > startRow) {
-                nodeCSRIndex.rowIndices[1] = startRow - seqStart;
-            }
-        } else {
-            std::erase_if(nodeCSRIndex.rowIndices,
-                [startRow](row_idx_t row) { return row != INVALID_ROW_IDX && row >= startRow; });
-        }
-    }
+    getCSRIndexForAppend(lock).truncate(startRow);
 }
 
 void CSRNodeGroup::appendChunkedCSRGroup(const Transaction* transaction,
@@ -855,7 +932,10 @@ void CSRNodeGroup::appendChunkedCSRGroup(const Transaction* transaction,
     auto& index = getCSRIndexForAppend(lock);
     for (auto i = 0u; i < csrHeader.offset->getNumValues(); i++) {
         const auto length = csrHeader.length->getValue<length_t>(i);
-        updateCSRIndex(index, i, startRow, length);
+        // A CSR header contains entries for nodes with no insertions too.
+        if (length > 0) {
+            index.getForUpdate(i).append(startRow, length);
+        }
         startRow += length;
     }
 }
@@ -866,7 +946,7 @@ void CSRNodeGroup::append(const Transaction* transaction, const std::vector<colu
     const auto startRow =
         NodeGroup::append(transaction, columnIDs, chunks, startRowInChunks, numRows);
     const auto lock = chunkedGroups.lock();
-    updateCSRIndex(getCSRIndexForAppend(lock), boundOffsetInGroup, startRow, 1 /*length*/);
+    getCSRIndexForAppend(lock).getForUpdate(boundOffsetInGroup).append(startRow, 1 /*numNewRows*/);
 }
 
 // A scan pins the index under the group lock (captureLiveScanPin) and reads it without the lock,
@@ -878,57 +958,6 @@ CSRIndex& CSRNodeGroup::getCSRIndexForAppend(const SharedMutexUniqLock& /*lock*/
         csrIndex = std::make_shared<CSRIndex>(*csrIndex);
     }
     return *csrIndex;
-}
-
-void CSRNodeGroup::updateCSRIndex(CSRIndex& index, offset_t boundNodeOffsetInGroup,
-    row_idx_t startRow, length_t length) {
-    // A CSR header contains entries for nodes with no insertions too. Leave their
-    // row vectors empty instead of allocating a [startRow, 0] pair.
-    if (length == 0) {
-        return;
-    }
-    auto& nodeCSRIndex = index.indices[boundNodeOffsetInGroup];
-    const auto isEmptyCSR = nodeCSRIndex.rowIndices.empty();
-    const auto appendToEndOfCSR =
-        !isEmptyCSR && nodeCSRIndex.isSequential &&
-        (nodeCSRIndex.rowIndices[0] + nodeCSRIndex.rowIndices[1] == startRow);
-    const bool sequential = isEmptyCSR || appendToEndOfCSR;
-    if (nodeCSRIndex.isSequential && !sequential) {
-        // Expand rowIndices for the node.
-        const auto csrListStartRow = nodeCSRIndex.rowIndices[0];
-        const auto csrListLength = nodeCSRIndex.rowIndices[1];
-        nodeCSRIndex.rowIndices.clear();
-        nodeCSRIndex.rowIndices.reserve(csrListLength + length);
-        for (auto j = 0u; j < csrListLength; j++) {
-            nodeCSRIndex.rowIndices.push_back(csrListStartRow + j);
-        }
-    }
-    if (sequential) {
-        nodeCSRIndex.isSequential = true;
-        if (!nodeCSRIndex.rowIndices.empty()) {
-            DASSERT(appendToEndOfCSR);
-            nodeCSRIndex.rowIndices[1] += length;
-        } else {
-            nodeCSRIndex.rowIndices.resize(2);
-            nodeCSRIndex.rowIndices[0] = startRow;
-            nodeCSRIndex.rowIndices[1] = length;
-        }
-    } else {
-        // In the common single-writer append path, startRow exceeds all existing
-        // rowIndices, so push_back preserves sorted order in O(length) time instead
-        // of re-sorting on every append (which made N appends to one node O(N^2 log N);
-        // see #1750). Fall back to sorting only if an out-of-order append occurs (e.g.
-        // concurrent writers acquiring chunkedGroups.lock() out of startRow order).
-        nodeCSRIndex.isSequential = false;
-        const bool alreadySorted =
-            nodeCSRIndex.rowIndices.empty() || nodeCSRIndex.rowIndices.back() < startRow;
-        for (auto j = 0u; j < length; j++) {
-            nodeCSRIndex.rowIndices.push_back(startRow + j);
-        }
-        if (!alreadySorted) {
-            std::sort(nodeCSRIndex.rowIndices.begin(), nodeCSRIndex.rowIndices.end());
-        }
-    }
 }
 
 // NOLINTNEXTLINE(readability-make-member-function-const): Semantically non-const.
@@ -1655,7 +1684,7 @@ std::vector<ChunkCheckpointState> CSRNodeGroup::checkpointColumnInRegion(
         }
         // Merge in-memory insertions into the new chunk.
         if (csrIndex) {
-            auto rows = csrIndex->indices[nodeOffset].getRows();
+            auto rows = csrIndex->get(nodeOffset).getRows();
             // TODO(Guodong): Optimize here. if no deletions and has sequential rows, scan in
             // range.
             for (const auto row : rows) {
@@ -1717,7 +1746,7 @@ void CSRNodeGroup::collectInMemRegionChangesAndUpdateHeaderLength(const SharedMu
     if (csrIndex) {
         for (auto nodeOffset = region.leftNodeOffset; nodeOffset <= region.rightNodeOffset;
              nodeOffset++) {
-            auto rows = csrIndex->indices[nodeOffset].getRows();
+            auto rows = csrIndex->get(nodeOffset).getRows();
             row_idx_t numInsertedRows = rows.size();
             row_idx_t numInMemDeletionsInCSR = 0;
             for (auto i = 0u; i < rows.size(); i++) {
@@ -1728,15 +1757,13 @@ void CSRNodeGroup::collectInMemRegionChangesAndUpdateHeaderLength(const SharedMu
                 // prior checkpoint pass) can yield an out-of-range chunk group index.
                 // Treat it as already deleted and skip. See LadybugDB/ladybug#611.
                 if (chunkIdx >= chunkedGroups.getNumGroups(lock)) {
-                    csrIndex->indices[nodeOffset].turnToNonSequential();
-                    csrIndex->indices[nodeOffset].setInvalid(i);
+                    csrIndex->getForUpdate(nodeOffset).setInvalid(i);
                     numInMemDeletionsInCSR++;
                     continue;
                 }
                 const auto chunkedGroup = chunkedGroups.getGroup(lock, chunkIdx);
                 if (chunkedGroup->isDeleted(txn, rowInChunk)) {
-                    csrIndex->indices[nodeOffset].turnToNonSequential();
-                    csrIndex->indices[nodeOffset].setInvalid(i);
+                    csrIndex->getForUpdate(nodeOffset).setInvalid(i);
                     numInMemDeletionsInCSR++;
                 }
             }
@@ -1871,7 +1898,7 @@ void CSRNodeGroup::checkpointInMemOnly(const SharedMutexUniqLock& lock,
     // Scan tuples from in mem node groups and append to data chunks to flush.
     for (auto offset = 0u; offset < numNodes; offset++) {
         const auto numRows = csrIndex->getNumRows(offset);
-        auto rows = csrIndex->indices[offset].getRows();
+        auto rows = csrIndex->get(offset).getRows();
         auto numRowsTryAppended = 0u;
         while (numRowsTryAppended < numRows) {
             const auto maxNumRowsToAppend =
@@ -1933,7 +1960,7 @@ void CSRNodeGroup::populateCSRLengthInMemOnly(const SharedMutexUniqLock& lock, o
     const CSRNodeGroupCheckpointState& csrState) {
     const auto* txn = csrState.transaction ? csrState.transaction : &DUMMY_CHECKPOINT_TRANSACTION;
     for (auto offset = 0u; offset < numNodes; offset++) {
-        auto rows = csrIndex->indices[offset].getRows();
+        auto rows = csrIndex->get(offset).getRows();
         const length_t length = rows.size();
         auto lengthAfterDelete = length;
         for (auto i = 0u; i < rows.size(); i++) {
@@ -1944,16 +1971,14 @@ void CSRNodeGroup::populateCSRLengthInMemOnly(const SharedMutexUniqLock& lock, o
             // checkpoint pass) can yield an out-of-range chunk group index. Treat it
             // as already deleted. See LadybugDB/ladybug#611.
             if (chunkIdx >= chunkedGroups.getNumGroups(lock)) {
-                csrIndex->indices[offset].turnToNonSequential();
-                csrIndex->indices[offset].setInvalid(i);
+                csrIndex->getForUpdate(offset).setInvalid(i);
                 lengthAfterDelete--;
                 continue;
             }
             const auto chunkedGroup = chunkedGroups.getGroup(lock, chunkIdx);
             const auto isDeleted = chunkedGroup->isDeleted(txn, rowInChunk);
             if (isDeleted) {
-                csrIndex->indices[offset].turnToNonSequential();
-                csrIndex->indices[offset].setInvalid(i);
+                csrIndex->getForUpdate(offset).setInvalid(i);
                 lengthAfterDelete--;
             }
         }
