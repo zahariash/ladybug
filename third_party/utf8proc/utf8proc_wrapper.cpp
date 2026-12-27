@@ -1,5 +1,8 @@
 #include "include/utf8proc_wrapper.h"
 
+#include <cstdint>
+#include <cstring>
+
 #include "include/utf8proc.h"
 
 using namespace std;
@@ -52,6 +55,19 @@ static inline UnicodeType UTF8ExtraByteLoop(const int firstPosSeq, int utf8char,
     return UnicodeType::UNICODE;
 }
 
+// Counts the ASCII characters at the start, but stops at the first 8 bytes that have others.
+static size_t countAsciiInWords(const char* s, size_t len) {
+    size_t count = 0;
+    for (; count + sizeof(uint64_t) <= len; count += sizeof(uint64_t)) {
+        uint64_t word;
+        memcpy(&word, s + count, sizeof(word));
+        if ((word & 0x8080808080808080) != 0) {
+            break;
+        }
+    }
+    return count;
+}
+
 UnicodeType Utf8Proc::analyze(
     const char* s, size_t len, UnicodeInvalidReason* invalidReason, size_t* invalidPos) {
     UnicodeType type = UnicodeType::ASCII;
@@ -60,7 +76,7 @@ UnicodeType Utf8Proc::analyze(
         int c = (int)s[i];
 
         if ((c & 0x80) == 0) {
-            continue;
+            i += countAsciiInWords(s + i + 1, len - i - 1);
         } else {
             int firstPosSeq = i;
 
