@@ -1683,6 +1683,7 @@ TEST_F(ApiTest, PreparedCreateAfterAlterTableAdd1158) {
         TestHelper::convertResultToString(*result, true /* checkOutputOrder */));
 }
 
+#ifndef __SINGLE_THREADED__
 TEST_F(ApiTest, ConcurrentCheckpointRead1160) {
     // Regression test for https://github.com/LadybugDB/ladybug/issues/1160: planning a read
     // while another connection checkpoints raced on PropertyDefinitionCollection::columnIDs
@@ -1730,6 +1731,7 @@ TEST_F(ApiTest, ConcurrentCheckpointRead1160) {
     }
     EXPECT_EQ(0, failures.load());
 }
+#endif
 
 static std::unordered_map<std::string, std::unique_ptr<Value>> paramMap(const std::string& name,
     int64_t value) {
@@ -1811,6 +1813,7 @@ TEST_F(ApiTest, PreparedRelScanAfterCheckpointRenumbersColumns) {
     }
 }
 
+#ifndef __SINGLE_THREADED__
 TEST_F(ApiTest, DestroyPreparedStatementWhileAnotherExecutes) {
     auto kept = conn->prepare("RETURN $x + 1");
     ASSERT_TRUE(kept->isSuccess()) << kept->getErrorMessage();
@@ -1840,6 +1843,7 @@ TEST_F(ApiTest, DestroyPreparedStatementWhileAnotherExecutes) {
     destroyer.join();
     ASSERT_EQ(firstWrong, "");
 }
+#endif
 
 static std::unique_ptr<Database> createSmallBufferPoolDatabase() {
     SystemConfig config;
@@ -1897,6 +1901,7 @@ TEST_F(ApiTest, FailedExecutionsKeepSemiMaskTargets) {
     EXPECT_EQ(numTargets, std::vector<uint64_t>(3, numTargets[0]));
 }
 
+#ifndef __SINGLE_THREADED__
 static uint64_t countPooledPlans(Connection* conn, const PreparedStatement& ps) {
     auto* cachedStatement =
         conn->getClientContext()->getCachedPreparedStatementManager().getCachedStatement(
@@ -1932,6 +1937,7 @@ TEST_F(ApiTest, FailedExecutionReleasesPooledPlanMemory) {
     checkTuple(other->getNext().get(), "200000\n");
     ASSERT_EQ(countPooledPlans(conn1.get(), *prepared), 0u);
 }
+#endif
 
 // The issue's graph and its failing query; the follow-up query runs as a literal (#1933).
 TEST_F(ApiTest, FailedVarLengthExecutionReleasesCachedPlanMemory) {

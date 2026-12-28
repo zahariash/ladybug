@@ -136,6 +136,7 @@ TEST(TaskSchedulerTest, OneThreadTaskRunsOnCallingThread) {
     EXPECT_EQ(task->threadID, std::this_thread::get_id());
 }
 
+#ifndef __SINGLE_THREADED__
 TEST(TaskSchedulerTest, OneThreadTasksStayWithinThreadLimit) {
     constexpr uint64_t maxNumThreads = 2;
     constexpr uint64_t numCallers = 8;
@@ -201,6 +202,7 @@ TEST(TaskSchedulerTest, QueuedTasksRunInParallelOnceInlineSlotsFree) {
     }
     EXPECT_EQ(peak.load(), maxNumThreads);
 }
+#endif
 
 // With one slot held by the outer task, a nested one-thread task can only finish by reusing it.
 TEST(TaskSchedulerTest, NestedOneThreadTaskReusesCallerSlot) {
@@ -214,6 +216,7 @@ TEST(TaskSchedulerTest, NestedOneThreadTaskReusesCallerSlot) {
     EXPECT_EQ(child->threadID, std::this_thread::get_id());
 }
 
+#ifndef __SINGLE_THREADED__
 // A launchNewWorkerThread caller that holds the only slot blocks until its task completes, so a
 // nested one-thread task can only finish on the new thread by taking over that slot.
 TEST(TaskSchedulerTest, NewWorkerThreadTakesOverCallerSlot) {
@@ -258,6 +261,7 @@ TEST(TaskSchedulerTest, NewWorkerThreadOfSlotlessCallerHoldsNoSlot) {
     launcher.join();
     EXPECT_EQ(peak.load(), 1u);
 }
+#endif
 
 // The only slot is held by the outer task, so no worker can join the nested task: the caller
 // has to run it.
