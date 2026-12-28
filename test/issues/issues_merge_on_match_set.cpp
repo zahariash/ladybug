@@ -109,6 +109,9 @@ TEST_F(MergeOnMatchSetTest, DuplicateRows) {
 
 // Post-write node and relationship deletes must be persisted to disk.
 TEST_F(MergeOnMatchSetTest, PersistentDelete) {
+    if (inMemMode) {
+        GTEST_SKIP();
+    }
     runQuery("CREATE NODE TABLE probe_person (id STRING, PRIMARY KEY(id));");
     runQuery("CREATE NODE TABLE probe_department (id STRING, PRIMARY KEY(id));");
     runQuery("CREATE REL TABLE probe_works_in (FROM probe_person TO probe_department, "

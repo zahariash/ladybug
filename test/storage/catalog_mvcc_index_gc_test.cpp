@@ -225,6 +225,9 @@ TEST_F(CatalogMVCCIndexGCTest, CatalogSetHorizonPruningBoundsVersionChains) {
 }
 
 TEST_F(CatalogMVCCIndexGCTest, HashIndexCheckpointVacuumsDeletedPKEntriesPastHorizon) {
+    if (inMemMode) {
+        GTEST_SKIP();
+    }
     execOK(*conn, "CREATE NODE TABLE H(id INT64 PRIMARY KEY, val INT64);");
     execOK(*conn, "UNWIND range(0, 199) AS i CREATE (:H {id: i, val: i * 10});");
     execOK(*conn, "CHECKPOINT;");

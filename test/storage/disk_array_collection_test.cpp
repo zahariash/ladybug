@@ -119,7 +119,11 @@ TEST_F(DiskArrayCollectionTest, RejectsCorruptedHeaderPageChain) {
 }
 
 TEST_F(DiskArrayCollectionTest, RejectsDiskArrayIndexOutsideHeaderCount) {
-    const auto headerPage = allocateHeaderPage();
+    auto headerPage = allocateHeaderPage();
+    if (headerPage == 0) {
+        // In memory page 0 is not reserved for the database header, but the collection rejects it.
+        headerPage = allocateHeaderPage();
+    }
     writeHeaderPage(headerPage, INVALID_PAGE_IDX, 0);
     auto* storageManager = getStorageManager(*database);
     DiskArrayCollection diskArrays(*storageManager->getDataFH(), storageManager->getShadowFile(),

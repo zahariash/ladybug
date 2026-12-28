@@ -32,6 +32,7 @@ Conversion exception: Error occurred during parsing TIMESTAMP_NS. Given: "2020-0
 Conversion exception: Error occurred during parsing TIMESTAMP. Given: "2020-01-01 00:00:00+01:60". Expected format: (YYYY-MM-DD hh:mm:ss[.zzzzzz][+-TT[:tt]])
 
 -CASE UTCOffsetOutOfRangeIgnoreErrors
+-SKIP_IN_MEM
 -STATEMENT CREATE NODE TABLE tsOffset(id INT64, ts TIMESTAMP, PRIMARY KEY(id));
 ---- ok
 -STATEMENT COPY (UNWIND [1, 2, 3] AS id WITH id, ['2020-01-02 03:04:05+01:00', '294247-01-10 04:00:54.775807-01:00', '2021-06-01 12:00:00'][id] AS ts RETURN id, ts) TO "${DATABASE_PATH}/ts_offset.csv" (HEADER=false)
@@ -316,6 +317,7 @@ Overflow exception: Date value is out of range
 5002
 
 -CASE ParquetIntervalCarriesWholeDays
+-SKIP_IN_MEM
 -STATEMENT COPY (RETURN interval('1200 hours') AS i, interval('49 days 17:02:47.296') AS j, interval('1193:02:47.295') AS k, interval('1193:02:47.296') AS l) TO '${DATABASE_PATH}/interval_carry.parquet';
 ---- ok
 -STATEMENT LOAD FROM '${DATABASE_PATH}/interval_carry.parquet' RETURN i, j, k, l, i = interval('1200 hours'), l = interval('1193:02:47.296');

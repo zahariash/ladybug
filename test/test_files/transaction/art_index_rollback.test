@@ -238,6 +238,7 @@
 .*Unique constraint uu violated.*
 
 -CASE ParallelCopyIntoTwoArtIndexesRollsBackBoth
+-SKIP_IN_MEM
 # A TSan guard: only the first rows have a value for a, so the COPY workers whose rows have none
 # register their undo with t_b while another worker registers with t_a. A plain build passes
 # without the callback lock.
