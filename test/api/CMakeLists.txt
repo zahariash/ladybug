@@ -1,6 +1,5 @@
 set(API_TEST_SOURCES
         api_test.cpp
-        extension_local_install_api_test.cpp
         file_search_path_test.cpp
         partition_routing_test.cpp
         system_config_test.cpp
@@ -24,5 +23,9 @@ set(API_TEST_SOURCES
 # Forks child processes to exercise the file locks between processes.
 if(NOT WIN32 AND NOT EMSCRIPTEN)
     list(APPEND API_TEST_SOURCES db_locking_test.cpp)
+endif()
+# Installs and loads extensions, which the WASM build does not support.
+if(NOT EMSCRIPTEN)
+    list(APPEND API_TEST_SOURCES extension_local_install_api_test.cpp)
 endif()
 add_lbug_api_test(api_test ${API_TEST_SOURCES})
