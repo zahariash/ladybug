@@ -1157,6 +1157,23 @@ TEST_F(OptimizerTest, IndexScanOnNarrowIntegerKeys) {
     ASSERT_EQ(executedPlan(secondaryQuery, int64_t{5}), "IndexScan(s)");
 }
 
+TEST_F(OptimizerTest, SecondaryARTEstimateAfterDropAndCheckpoint) {
+    // lo holds two values, so a lookup by a parameter fetches half the rows and the scan is
+    // cheaper. The index still names lo's column from before the checkpoint, which is hi's
+    // now: with hi's statistics, one row per value, the lookup would win.
+    ASSERT_TRUE(
+        conn->query("CREATE NODE TABLE sd(id INT64, a INT64, lo INT64, hi INT64, PRIMARY KEY(id));")
+            ->isSuccess());
+    ASSERT_TRUE(conn->query("COPY sd FROM (UNWIND range(0, 99999) AS i RETURN i, i, i % 2, i);")
+                    ->isSuccess());
+    ASSERT_TRUE(conn->query("CREATE ART INDEX sd_lo FOR (s:sd) ON (s.lo);")->isSuccess());
+    const auto query = "MATCH (s:sd) WHERE s.lo = $k RETURN s.id;";
+    ASSERT_EQ(executedPlan(query, int64_t{1}), "Filter()S(s)");
+    ASSERT_TRUE(conn->query("ALTER TABLE sd DROP a;")->isSuccess());
+    ASSERT_TRUE(conn->query("CHECKPOINT;")->isSuccess());
+    ASSERT_EQ(executedPlan(query, int64_t{1}), "Filter()S(s)");
+}
+
 TEST_F(OptimizerTest, RemoveUnnecessaryJoinTest) {
     auto q1 = "MATCH (a:person)-[e:knows]->(b:person) "
               "HINT (a JOIN e) JOIN b "

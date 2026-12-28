@@ -989,9 +989,10 @@ bool FilterPushDownOptimizer::isSecondaryARTLookupCheaper(table_id_t tableID,
         return true;
     }
     const auto numRows = static_cast<double>(stats->getTableCard());
-    auto* sm = main::DatabaseManager::resolveTableStorage(*context, tableID, dbName).second;
+    auto [catalog, sm] = main::DatabaseManager::resolveTableStorage(*context, tableID, dbName);
+    auto* transaction = transaction::Transaction::Get(*context);
     auto* table = sm->getTable(tableID)->ptrCast<NodeTable>();
-    auto holder = table->getIndexHolderShared(transaction::Transaction::Get(*context), indexName);
+    auto holder = table->getIndexHolderShared(transaction, indexName);
     if (!holder || !holder->isLoaded()) {
         return true;
     }
@@ -1003,7 +1004,11 @@ bool FilterPushDownOptimizer::isSecondaryARTLookupCheaper(table_id_t tableID,
             MemoryManager::Get(*context))) {
         numMatchedRows = static_cast<double>(*numEntries);
     } else {
-        const auto numDistinct = stats->getNumDistinctValues(artIndex.getIndexInfo().columnIDs[0]);
+        // The index keeps the column ID it was created with, also after a checkpoint
+        // renumbered the columns.
+        const auto columnID = catalog->getTableCatalogEntry(transaction, tableID)
+                                  ->getColumnID(property.getPropertyName());
+        const auto numDistinct = stats->getNumDistinctValues(columnID);
         if (numDistinct == 0) {
             return true;
         }
