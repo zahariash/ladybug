@@ -39,6 +39,8 @@ struct DBConfig {
 
     static ConfigurationOption* getOptionByName(const std::string& optionName);
     LBUG_API static bool isDBPathInMemory(const std::string& dbPath);
+    // Storage path of a graph or partition inside an in-memory database.
+    static std::string getInMemoryChildPath(const std::string& name);
 };
 
 } // namespace main

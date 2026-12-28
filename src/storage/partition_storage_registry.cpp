@@ -36,7 +36,7 @@ static std::string getChildPath(main::ClientContext* context, const std::string&
     auto dbPath = context->getDatabasePath();
     if (main::DBConfig::isDBPathInMemory(dbPath)) {
         // In-memory databases keep partitions in memory too; the path is only a registry key.
-        return ":" + childName;
+        return main::DBConfig::getInMemoryChildPath(childName);
     }
     return StorageUtils::getGraphPath(dbPath, childName);
 }
@@ -290,7 +290,9 @@ void PartitionStorageRegistry::dropAll(main::ClientContext* context,
             if (it == managers.end()) {
                 continue;
             }
-            paths.push_back(it->second->getDatabasePath());
+            if (!it->second->isInMemory()) {
+                paths.push_back(it->second->getDatabasePath());
+            }
             it->second->closeFileHandle();
             managers.erase(it);
         }
